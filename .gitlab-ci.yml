@@ -105,3 +105,22 @@ powershell-syntax:
   before_script: []
   script:
     - pwsh -NoProfile -File scripts/check-powershell.ps1
+
+# Guard: the manuscript branch must never be merged into the default branch.
+# Tracked files override .gitignore, so such a merge would leak the draft into
+# the published code and every release archive built from it. Merge-request
+# pipelines use the CI configuration of the source branch, so this job must be
+# present on the source branch (it is also kept on the default branch).
+paper-merge-guard:
+  stage: check
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  before_script: []
+  script:
+    - |
+      if [ -n "$(git ls-files -- paper)" ]; then
+        echo "ERROR: paper/ must not be tracked on the default branch."
+        echo "Close this merge request; the manuscript lives on the 'paper' branch only."
+        exit 1
+      fi

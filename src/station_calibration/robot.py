@@ -210,8 +210,16 @@ def get_nozzle_end_home_position(sphere_home_position: np.ndarray,
                                  all_directions: np.ndarray,
                                  max_n_sigma: float | None = None,
                                  n_sigma_bootstrap: int = 0,
-                                 n_sigma_bootstrap_seed: int = 0) -> tuple[np.ndarray, float, dict[str, dict[str, Any]]]:
-    """Estimation of the shift of the robotic arm home position based on sigma, cx and cy"""
+                                 n_sigma_bootstrap_seed: int = 0,
+                                 nozzle_direction_vector: np.ndarray | None = None,
+                                 ) -> tuple[np.ndarray, float, dict[str, dict[str, Any]]]:
+    """Estimation of the shift of the robotic arm home position based on sigma, cx and cy
+
+    When ``nozzle_direction_vector`` is given, it is used as the unit offset
+    direction from the sphere centre to the nozzle end (in the camera frame).
+    Otherwise the historical per-observation vertical ``all_directions`` is
+    used.
+    """
     debug_info = {}
     sigmas = np.asarray(sigmas, dtype=np.float64).reshape(-1) + SIGMA_OFFSET
     radii = np.asarray(radii, dtype=np.float64).reshape(-1)
@@ -231,11 +239,34 @@ def get_nozzle_end_home_position(sphere_home_position: np.ndarray,
         raise ValueError("all_directions must contain at least one nozzle direction")
     if not np.all(np.isfinite(directions)):
         raise ValueError("all_directions must contain only finite values")
-    unique_directions = np.unique(directions)
-    if unique_directions.size != 1 or unique_directions[0] not in (-1.0, 1.0):
-        raise ValueError(
-            "all_directions must contain a consistent +1 or -1 nozzle direction"
-        )
+
+    if nozzle_direction_vector is None:
+        unique_directions = np.unique(directions)
+        if unique_directions.size != 1 or unique_directions[0] not in (-1.0, 1.0):
+            raise ValueError(
+                "all_directions must contain a consistent +1 or -1 nozzle direction"
+            )
+        offset_direction = np.array([0.0, float(unique_directions[0]), 0.0])
+    else:
+        offset_direction = np.asarray(
+            nozzle_direction_vector,
+            dtype=np.float64,
+        ).reshape(-1)
+        if offset_direction.shape != (3,):
+            raise ValueError(
+                "nozzle_direction_vector must have shape (3,), got "
+                f"{offset_direction.shape}"
+            )
+        if not np.all(np.isfinite(offset_direction)):
+            raise ValueError(
+                "nozzle_direction_vector must contain only finite values"
+            )
+        norm = float(np.linalg.norm(offset_direction))
+        if norm <= 0.0:
+            raise ValueError(
+                "nozzle_direction_vector must not be the zero vector"
+            )
+        offset_direction = offset_direction / norm
 
     # converting the robotic arm positions into the camera coordinate system
     robot_camera_coords = np.dot(extrinsic_matrix[None, :3, :3], robot_positions[:, :, None])[0, :, :, 0]
@@ -312,10 +343,14 @@ def get_nozzle_end_home_position(sphere_home_position: np.ndarray,
 
     }
 
-    sign = float(unique_directions[0])
     # getting the nozzle end home position in camera coordinate system
-    nozzle_end_home_position = (np.dot(extrinsic_matrix[:3, :3], sphere_home_position[:, None]).T[0]
-                                + [0, sign*sphere_radius, 0])
+    nozzle_end_home_position = (
+        np.dot(
+            extrinsic_matrix[:3, :3],
+            sphere_home_position[:, None],
+        ).T[0]
+        + sphere_radius * offset_direction
+    )
 
     # converting the nozzle end home position to the robotic arm coordinate system
     nozzle_end_home_position = np.dot(extrinsic_matrix[:3, :3].T, nozzle_end_home_position[:, None]).T[0]

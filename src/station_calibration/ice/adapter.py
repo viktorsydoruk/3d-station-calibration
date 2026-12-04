@@ -551,5 +551,10 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
                 if settings is not None and settings.subpixel_edges
                 else None
             ),
+            nozzle_direction_vector=(
+                settings.nozzle_direction_vector
+                if settings is not None
+                else None
+            ),
         )
         return np.asarray(nozzle_position, dtype=np.float64)

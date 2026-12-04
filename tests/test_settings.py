@@ -232,6 +232,39 @@ def test_bg_threshold_method_is_case_insensitive(
     assert settings.bg_threshold_method == "mad"
 
 
+def test_background_and_direction_options_fall_back_to_defaults(
+    context: ConfigContext,
+) -> None:
+    # BASE_CONFIG predates the background/direction keys, so the legacy
+    # behaviour must be preserved.
+    settings = context.make()
+
+    assert settings.background_mode == "none"
+    assert settings.background_frames == 1
+    assert settings.background_percentile == 20.0
+    assert settings.nozzle_direction == "auto"
+    assert settings.nozzle_direction_vector is None
+
+
+def test_background_and_direction_options_are_loaded(
+    context: ConfigContext,
+) -> None:
+    context.config["analysis"]["nozzle_direction"] = "  ALONG_Z  "
+    context.config["analysis.background"]["background_mode"] = "  MEDIAN  "
+    context.config["analysis.background"]["background_frames"] = 12
+    context.config["analysis.background"]["background_percentile"] = 35.0
+    context.write()
+
+    settings = context.make()
+
+    assert settings.nozzle_direction == "along_z"
+    assert settings.nozzle_direction_vector is not None
+    assert settings.nozzle_direction_vector.tolist() == [0.0, 0.0, 1.0]
+    assert settings.background_mode == "median"
+    assert settings.background_frames == 12
+    assert settings.background_percentile == 35.0
+
+
 def test_default_config_file_is_absolute_and_exists() -> None:
     assert Settings.DEFAULT_CONFIG_FILE.is_absolute()
     assert Settings.DEFAULT_CONFIG_FILE.is_file()
@@ -774,6 +807,21 @@ def test_n_distortion_coefs_rejects_unsupported_values(
         ("analysis.background", "bg_noise_sigma", 0, "bg_noise_sigma"),
         ("analysis.background", "bg_noise_sigma", -1, "bg_noise_sigma"),
         ("analysis.background", "bg_noise_sigma", float("nan"), "bg_noise_sigma"),
+        ("analysis.background", "background_mode", "auto", "background_mode"),
+        ("analysis.background", "background_frames", 0, "background_frames"),
+        (
+            "analysis.background",
+            "background_percentile",
+            0,
+            "background_percentile",
+        ),
+        (
+            "analysis.background",
+            "background_percentile",
+            100.1,
+            "background_percentile",
+        ),
+        ("analysis", "nozzle_direction", "sideways", "nozzle_direction"),
         ("analysis.sphere_projection", "n_move_aver", 0, "n_move_aver"),
         (
             "analysis.sphere_projection",

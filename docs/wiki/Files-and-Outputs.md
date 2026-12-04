@@ -104,11 +104,11 @@ Xr  Yr  Zr  Xc  Yc  radius  sigma border  image height  image width  nozzle_dire
 | `sigma border` | Edge-blur standard deviation in pixels |
 | `image height` | Image height in pixels |
 | `image width` | Image width in pixels |
-| `nozzle_direction` | `+1` top, `-1` bottom, `0` undefined |
+| `nozzle_direction` | `+1` top, `-1` bottom, `0` along the optical axis (`along_z`) for a valid 2D-station frame |
 | `center_cov_xx`, `center_cov_xy`, `center_cov_yy` | Symmetric 2×2 centre covariance in pixels² from the circle fit |
 | `binary_radius` | Radius of the binary-mask circle, used as the method-independent radius reference |
 | `edge_method` | `binary`, `subpixel`, `binary_fallback`, or `unknown` |
-| `fallback_reason` | Why a requested sub-pixel refinement fell back to the binary circle |
+| `fallback_reason` | Why a requested sub-pixel refinement fell back to the binary circle, or `background reference frame` |
 
 `edge_method` and `fallback_reason` record how each frame's edge was measured.
 With `subpixel_edges = true`, a frame that would need the binary fallback is
@@ -117,14 +117,20 @@ rejected rather than silently accepted, but its row is kept with
 rejection. Rejected frames keep their robot position, image shape, and
 direction, with `NaN` in the measurement columns.
 
+With `background_mode = "first"`, the dedicated background reference is such a
+rejected row: it keeps its CSV/image position, stores `NaN` measurements, and
+records `fallback_reason = background reference frame`. `"median"` mode builds
+the reference from the first frames and analyzes them normally, so it does not
+create a separate reference row.
+
 Invalid rows and radius outliers are stored as `NaN` in `radius`,
 `sigma border`, and the covariance columns; centre coordinates and
 `binary_radius` are kept when they were detected. On load, a row is valid only
 when all values are finite, `radius > 0`, `sigma >= 0`, the image shape is
-positive, and the direction is `±1`. The covariance and provenance columns are optional: caches
-written by older versions contain only the first ten columns and load with
-`NaN` covariances and `edge_method = unknown`, which disables centre weighting
-for that cache.
+positive, and the direction is `±1` or `0` (the `along_z` sentinel). The
+covariance and provenance columns are optional: caches written by older versions
+contain only the first ten columns and load with `NaN` covariances and
+`edge_method = unknown`, which disables centre weighting for that cache.
 
 Because the cache is already filtered, loading it disables the session's radius
 filter. Use `--no-load-stored-data` to re-analyze images and regenerate it.

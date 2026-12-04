@@ -6,6 +6,28 @@ calendar versioning in the form `YYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+### Added
+
+- `[analysis.background] background_mode = "none" | "first" | "median"` for
+  per-session background-subtraction masks, with `background_frames` and
+  `background_percentile`. The default `"none"` preserves the legacy
+  background-band threshold.
+- `[analysis] nozzle_direction = "auto" | "along_z"` for 2D stations whose
+  nozzle points away from the camera. `"along_z"` fits the full sphere
+  silhouette and offsets the nozzle home along the optical axis.
+- `BackgroundModel` and `difference_threshold` helpers in
+  `station_calibration.vision.background`.
+
+### Changed
+
+- `CalibrationObservation.direction` accepts `0` as the image-plane sentinel for
+  `along_z`; `±1` remains the automatic 3D-station case.
+- `get_nozzle_end_home_position` accepts an optional unit
+  `nozzle_direction_vector` and uses it instead of the per-image vertical sign.
+- The folder loader and readiness check accept direction `0`; the point cache
+  keeps the background reference as a `NaN` row with
+  `fallback_reason = "background reference frame"`.
+
 ## [2026.12.04.0] - 2026-12-04
 
 ### Added

@@ -44,6 +44,11 @@ outlier_cluster_guard = true
 # refit after this many new valid observations; 0 fits only on an explicit
 # finish() call. Larger values reduce CPU use during long acquisitions.
 fit_every_n = 5
+# how the nozzle is oriented relative to the sphere:
+#   "auto"    - estimate the vertical direction from each image (3D station)
+#   "along_z" - the nozzle points away from the camera (2D station); no
+#               nozzle-side cut is applied and the full sphere silhouette is used
+nozzle_direction = "auto"
 
 [analysis.background]
 # fixed threshold value for the background (0 estimation will be done automatically based on 2 next params
@@ -65,6 +70,20 @@ bg_noise_sigma = 5.0
 #                                                99.999% - 400 pxs
 #                                                99.9999% - 40 pxs
 bg_color_est_perc = 99.999
+# background-model subtraction, used when the background is textured or
+# contains static objects (for example a 2D station with the nozzle pointing
+# away from the camera):
+#   "none"   - estimate the threshold from an image band (default, legacy)
+#   "first"  - the first frame of a session is a dedicated background reference;
+#              it is stored as a rejected frame and not fitted
+#   "median" - the first background_frames frames are buffered and combined
+#              per pixel; the moving sphere is suppressed by the percentile
+background_mode = "none"
+# number of frames used to build the background in "median" mode
+background_frames = 15
+# per-pixel percentile used in "median" mode; lower than 50 is safer when the
+# foreground is brighter than the background
+background_percentile = 20.0
 
 [analysis.sphere_projection]
 # number of values for moving avarage to smooth the data to estimate where the center of found sphere is located

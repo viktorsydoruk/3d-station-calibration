@@ -208,6 +208,7 @@ def main(folder_to_analyze: str | Path, **opts) -> None:
                 radii=inlier_radii,
                 all_directions=inlier_directions,
                 max_n_sigma=max_n_sigma,
+                nozzle_direction_vector=settings.nozzle_direction_vector,
             )
         )
         intrinsic_std, distortion_std, rot_vec_std, tra_vec_std = calculate_calibration_errors(

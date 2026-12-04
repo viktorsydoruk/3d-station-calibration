@@ -282,6 +282,224 @@ def test_service_delegates_readiness_and_stop_request(tmp_path: Path) -> None:
     assert service.readiness_status.ready is False
 
 
+def _background_service(
+    tmp_path: Path,
+    *,
+    mode: str,
+    frames: int = 2,
+) -> CalibrationService:
+    settings = Settings(
+        tmp_path,
+        debug=False,
+        load_stored_data=False,
+        background_mode=mode,
+        background_frames=frames,
+        background_percentile=20.0,
+        nozzle_direction="along_z",
+    )
+    return CalibrationService(settings, fit_every_n=None)
+
+
+def _fake_background_analyze(calls: list[dict]):
+    def fake_analyze(image_gray, image_color, **kwargs):
+        calls.append(kwargs)
+        return ImageAnalysisResult(
+            observation=SphereObservation(10.0, 12.0, 5.0, 1.0),
+            direction=0,
+            image_shape=image_gray.shape,
+        )
+
+    return fake_analyze
+
+
+def test_service_first_background_frame_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "split_image",
+        lambda image: (image, None),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    service = _background_service(tmp_path, mode="first", frames=1)
+    first = service.add_image_array(
+        np.full((8, 8), 10, dtype=np.uint8),
+        np.array([1.0, 2.0, 3.0]),
+    )
+    second = service.add_image_array(
+        np.full((8, 8), 20, dtype=np.uint8),
+        np.array([4.0, 5.0, 6.0]),
+    )
+
+    assert first is None
+    assert second is None
+    assert service.session.n_rejections == 1
+    assert service.session.rejections[0].reason == "background reference frame"
+    assert service.session.n_observations == 1
+    assert len(calls) == 1
+    assert calls[0]["background"] is not None
+    assert calls[0]["nozzle_direction"] == "along_z"
+
+    cache = service.point_cache_data()
+    assert len(cache) == 2
+    assert cache.fallback_reasons[0] == "background reference frame"
+    assert np.isnan(cache.radii[0])
+    assert cache.radii[1] == pytest.approx(5.0)
+
+
+def test_service_median_background_buffers_then_reanalyzes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "split_image",
+        lambda image: (image, None),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    service = _background_service(tmp_path, mode="median", frames=3)
+    for index in range(3):
+        result = service.add_image_array(
+            np.full((8, 8), 10 + index, dtype=np.uint8),
+            np.array([float(index), 0.0, 0.0]),
+        )
+        assert result is None
+        if index < 2:
+            assert service.session.n_observations == 0
+
+    assert service.session.n_observations == 3
+    assert len(calls) == 3
+    assert all(call["background"] is not None for call in calls)
+    assert len(service.point_cache_data()) == 3
+
+
+def test_service_flushes_a_partial_median_background(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "split_image",
+        lambda image: (image, None),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    service = _background_service(tmp_path, mode="median", frames=5)
+    for index in range(2):
+        service.add_image_array(
+            np.full((8, 8), 10 + index, dtype=np.uint8),
+            np.array([float(index), 0.0, 0.0]),
+        )
+
+    # The session is not ready yet, but the frames must not be lost when the
+    # caller finalizes or writes the cache.
+    assert service.session.n_observations == 0
+    cache = service.point_cache_data()
+    assert len(cache) == 2
+    assert service.session.n_observations == 2
+    assert len(calls) == 2
+
+
+def test_service_finish_if_ready_does_not_flush_a_partial_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "split_image",
+        lambda image: (image, None),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    service = _background_service(tmp_path, mode="median", frames=3)
+    for index in range(2):
+        service.add_image_array(
+            np.full((8, 8), 10 + index, dtype=np.uint8),
+            np.array([float(index), 0.0, 0.0]),
+        )
+
+    # A readiness probe must not turn a half-filled buffer into a reference.
+    assert service.finish_if_ready() is None
+    assert service.session.n_observations == 0
+    assert len(calls) == 0
+
+    service.add_image_array(
+        np.full((8, 8), 30, dtype=np.uint8),
+        np.array([2.0, 0.0, 0.0]),
+    )
+
+    assert service.session.n_observations == 3
+    assert len(calls) == 3
+
+
+def test_service_first_background_decodes_encoded_images(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "decode_image",
+        lambda image_bytes: (
+            np.full((8, 8), int(image_bytes[-1]), dtype=np.uint8),
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    service = _background_service(tmp_path, mode="first", frames=1)
+    service.add_image_bytes(b"frame-1", np.zeros(3))
+    service.add_image_bytes(b"frame-2", np.ones(3))
+
+    assert service.session.n_rejections == 1
+    assert service.session.n_observations == 1
+    assert calls[0]["background"] is not None
+
+
+def test_service_records_background_decode_failure_as_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def fail_decode(image_bytes):
+        raise ValueError("broken image")
+
+    monkeypatch.setattr(service_module, "decode_image", fail_decode)
+
+    service = _background_service(tmp_path, mode="first", frames=1)
+    service.add_image_bytes(b"broken", np.zeros(3))
+
+    assert service.session.n_observations == 0
+    assert service.session.n_rejections == 1
+    assert "broken image" in service.session.rejections[0].reason
+
+
 def test_service_delegates_observation_and_result_accessors(
     tmp_path: Path,
 ) -> None:

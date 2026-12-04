@@ -56,10 +56,22 @@ disjoint: on a frame shorter than twice the requested band, each side uses
 `image_height // 2` rows so a real asymmetry is not hidden by sampling the same
 pixels twice.
 
+With `nozzle_direction = "along_z"` the direction estimate is skipped: the
+nozzle points away from the camera, so the image-plane direction is `0` and the
+full sphere silhouette is used. Direction `0` is therefore a valid value for an
+`along_z` observation, while an automatic estimate of `0` still rejects the
+frame.
+
 ### 3. Background threshold
 
-If `fixed_bg_threshold != 0`, that value is used directly. Otherwise the
-threshold is estimated from the quietest background prefix:
+If a `background` reference is supplied (see `background_mode` in
+[Configuration](Configuration#background-reference)), the mask is built from
+`image - background` and the threshold is estimated on that difference image
+instead of the quietest band. `fixed_bg_threshold` then applies to the
+difference image.
+
+Otherwise, if `fixed_bg_threshold != 0`, that value is used directly. If it is
+zero, the threshold is estimated from the quietest background prefix:
 
 1. Take a band of at most `bg_height_px` rows from the background side
    (bottom for `direction = +1`, top for `direction = -1`).
@@ -303,6 +315,7 @@ observation is produced it also carries a reason:
 | Reason | Trigger |
 | --- | --- |
 | `direction is undefined` | Top and bottom bands look equally busy |
+| `background reference frame` | The frame is the dedicated `background_mode` reference; it is intentionally not fitted |
 | `background threshold is outside the usable range` | Threshold is below the darkest pixel or at/above the brightest pixel |
 | `sphere is not found or out of FOV` | Border margin, gap in the mask, or failed circle fit |
 | `border sigma cannot be estimated` | Edge profile or Gaussian fit failed |

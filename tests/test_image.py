@@ -1259,3 +1259,204 @@ def test_edge_method_counts_handle_unknown_values_and_empty_input() -> None:
     assert format_edge_method_counts(
         [EdgeMethod.BINARY, EdgeMethod.BINARY, EdgeMethod.SUBPIXEL]
     ) == "binary=2, subpixel=1"
+
+
+def _along_z_scene(
+    center: tuple[float, float] = (320.0, 240.0),
+    radius: float = 70.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """A textured background with one blurred bright disk on top."""
+    rng = np.random.default_rng(7)
+    height, width = 480, 640
+    background = 35.0 + rng.normal(0.0, 1.5, (height, width)).astype(np.float32)
+    background[30:100, 500:620] += 25.0  # static clutter
+    image = background.copy()
+    cv2.circle(
+        image,
+        (int(center[0]), int(center[1])),
+        int(radius),
+        220.0,
+        thickness=-1,
+    )
+    image = cv2.GaussianBlur(image, (0, 0), 2.0)
+    return (
+        np.clip(image, 0, 255).astype(np.uint8),
+        np.clip(background, 0, 255).astype(np.uint8),
+    )
+
+
+@pytest.mark.parametrize("subpixel_edges", [False, True])
+def test_analyze_image_along_z_uses_the_full_sphere(
+    subpixel_edges: bool,
+) -> None:
+    image, background = _along_z_scene()
+    center = (320.0, 240.0)
+    radius = 70.0
+
+    result = analyze_image(
+        image,
+        background=background,
+        nozzle_direction="along_z",
+        fixed_bg_threshold=20,
+        bg_height_px=100,
+        bg_threshold_method="mad",
+        bg_noise_sigma=5.0,
+        sphere_center_to_nozzle_part=0.7,
+        min_bg_pixels_on_edges=5,
+        subpixel_edges=subpixel_edges,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.reason is None
+    assert result.direction == 0
+    # The full silhouette is fitted symmetrically, so the centre does not drift
+    # towards the (absent) nozzle side.
+    assert result.observation is not None
+    assert result.observation.x == pytest.approx(center[0], abs=1.0)
+    assert result.observation.y == pytest.approx(center[1], abs=1.0)
+    assert result.observation.radius == pytest.approx(radius, abs=3.0)
+    if subpixel_edges:
+        assert result.edge_method is EdgeMethod.SUBPIXEL
+
+
+def test_analyze_image_along_z_without_background_estimates_band_threshold() -> None:
+    image, _ = _along_z_scene()
+
+    # along_z has no nozzle side, so the automatic threshold must use both
+    # bands and must not fall back to the direction=0 error path.
+    result = analyze_image(
+        image,
+        nozzle_direction="along_z",
+        fixed_bg_threshold=0,
+        bg_height_px=100,
+        bg_threshold_method="mad",
+        bg_noise_sigma=5.0,
+        sphere_center_to_nozzle_part=0.7,
+        min_bg_pixels_on_edges=5,
+        subpixel_edges=False,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.direction == 0
+    assert result.observation is not None
+    assert result.observation.x == pytest.approx(320.0, abs=2.0)
+    assert result.observation.y == pytest.approx(240.0, abs=2.0)
+
+
+def test_analyze_image_rejects_unknown_nozzle_direction() -> None:
+    image, background = _along_z_scene()
+
+    with pytest.raises(ValueError, match="nozzle_direction"):
+        analyze_image(
+            image,
+            background=background,
+            nozzle_direction="sideways",
+            print_debug=DebugInfo(False),
+        )
+
+
+def test_analyze_image_rejects_background_shape_mismatch() -> None:
+    image, _ = _along_z_scene()
+
+    with pytest.raises(ValueError, match="same shape"):
+        analyze_image(
+            image,
+            background=np.zeros((10, 10), dtype=np.uint8),
+            nozzle_direction="along_z",
+            print_debug=DebugInfo(False),
+        )
+
+
+def test_analyze_image_rejects_flat_background_difference() -> None:
+    image, _ = _along_z_scene()
+
+    result = analyze_image(
+        image,
+        background=image.copy(),
+        nozzle_direction="along_z",
+        fixed_bg_threshold=0,
+        bg_threshold_method="percentile",
+        bg_color_est_perc=99.999,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.observation is None
+    assert result.reason == "background threshold is outside the usable range"
+
+
+def _batch_frames(
+    centers: list[tuple[int, int] | None],
+) -> dict[str, tuple[np.ndarray, np.ndarray | None]]:
+    rng = np.random.default_rng(3)
+    height, width = 240, 320
+    background = 30.0 + rng.normal(0.0, 1.0, (height, width)).astype(np.float32)
+    frames = {}
+    for index, center in enumerate(centers):
+        image = background.copy()
+        if center is not None:
+            cv2.circle(image, center, 25, 220.0, thickness=-1)
+            image = cv2.GaussianBlur(image, (0, 0), 1.5)
+        gray = np.clip(image, 0, 255).astype(np.uint8)
+        frames[f"frame_{index}.tif"] = (gray, None)
+    return frames
+
+
+def test_analyze_images_first_frame_is_a_background_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = _batch_frames([None, (80, 100), (200, 140)])
+    monkeypatch.setattr(
+        image_module,
+        "load_image",
+        lambda path: frames[Path(path).name],
+    )
+    paths = [Path(name) for name in frames]
+
+    analyses = image_module.analyze_images(
+        paths,
+        background_mode="first",
+        nozzle_direction="along_z",
+        fixed_bg_threshold=20,
+        bg_height_px=60,
+        print_debug=DebugInfo(False),
+    )
+
+    assert len(analyses) == 3
+    assert analyses[0].observation is None
+    assert analyses[0].reason == "background reference frame"
+    assert analyses[0].fallback_reason == "background reference frame"
+    assert analyses[0].image_shape == (240, 320)
+    assert analyses[1].observation is not None
+    assert analyses[2].observation is not None
+    assert analyses[1].observation.x == pytest.approx(80.0, abs=2.0)
+    assert analyses[2].observation.x == pytest.approx(200.0, abs=2.0)
+
+
+def test_analyze_images_median_reanalyzes_the_buffered_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    centers = [(60, 70), (150, 100), (240, 150), (100, 180)]
+    frames = _batch_frames(list(centers))
+    monkeypatch.setattr(
+        image_module,
+        "load_image",
+        lambda path: frames[Path(path).name],
+    )
+    paths = [Path(name) for name in frames]
+
+    analyses = image_module.analyze_images(
+        paths,
+        background_mode="median",
+        background_frames=4,
+        background_percentile=20.0,
+        nozzle_direction="along_z",
+        fixed_bg_threshold=20,
+        bg_height_px=60,
+        print_debug=DebugInfo(False),
+    )
+
+    assert len(analyses) == 4
+    assert all(analysis.observation is not None for analysis in analyses)
+    for analysis, (cx, cy) in zip(analyses, centers):
+        assert analysis.observation.x == pytest.approx(cx, abs=2.0)
+        assert analysis.observation.y == pytest.approx(cy, abs=2.0)

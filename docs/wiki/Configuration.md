@@ -102,6 +102,7 @@ Python attribute aliases differ where the TOML name is more descriptive:
 | `outlier_confidence` | `0.999` | Confidence level of the 2D chi-square outlier test (must be in `(0, 1)`) |
 | `outlier_cluster_guard` | `true` | Keep high-score candidates that form a compact spatial cluster |
 | `fit_every_n` | `5` | Refit after this many new valid observations; `0` disables intermediate fits and waits for `finish()` (must be ≥ 0) |
+| `nozzle_direction` | `"auto"` | Nozzle orientation used for the sphere mask and the nozzle offset, see below |
 
 The first automatic fit is not delayed by `fit_every_n`: it runs as soon as
 enough observations survive radius filtering. Later refits use the configured
@@ -127,6 +128,21 @@ still arriving. The final `finish()` call always performs a fit, so larger value
 reduce CPU use during long acquisitions without changing the final result. The
 folder workflow and the Ice server both read this setting.
 
+`nozzle_direction` selects how the nozzle is oriented relative to the sphere:
+
+- `"auto"` — the historical behaviour. Each image estimates whether the nozzle
+  is above or below the sphere (`direction = +1` or `-1`), the mask is cut on
+  the nozzle side, and the nozzle offset is `[0, ±radius, 0]` in the camera
+  frame.
+- `"along_z"` — a 2D station where the nozzle points away from the camera. There
+  is no image-plane direction (`direction = 0`), the full sphere silhouette is
+  fitted without a nozzle-side cut, and the nozzle offset is `[0, 0, radius]`
+  along the optical axis.
+
+Use `"along_z"` when the sphere is seen as a complete circle and the rest of the
+bright object is the nozzle head or holder. Existing configurations default to
+`"auto"`, so their behaviour is unchanged.
+
 ## `[analysis.background]`
 
 | Key | Default | Meaning |
@@ -136,6 +152,9 @@ folder workflow and the Ice server both read this setting.
 | `bg_threshold_method` | `"percentile"` | Automatic method: `"percentile"` or `"mad"` |
 | `bg_noise_sigma` | `5.0` | Robust noise multiplier for the opt-in `"mad"` method |
 | `bg_color_est_perc` | `99.999` | Percentile of the band for the `"percentile"` method |
+| `background_mode` | `"none"` | Background reference: `"none"`, `"first"`, or `"median"` |
+| `background_frames` | `15` | Frames combined in `"median"` mode (must be ≥ 2 there) |
+| `background_percentile` | `20.0` | Per-pixel percentile for `"median"` mode (must be in `(0, 100]`) |
 
 `bg_height_pxs` must be at least 10 because the background estimator starts at
 row 10. Numeric settings must be finite; `NaN` and infinity are rejected during
@@ -150,6 +169,36 @@ at or above the legacy threshold in that case. The default `"percentile"` uses
 `bg_color_est_perc` directly (must be in `(0, 100]`). Raise the percentile when
 the background contains bright reflections; lower it when the sphere is dim.
 Configurations written before this key existed fall back to `"percentile"`.
+
+### Background reference
+
+`background_mode` replaces the single background-band threshold with a
+per-pixel reference image. This is needed when the background is textured or
+contains static objects (for example a 2D station where the nozzle points away
+from the camera), because no image band is truly empty.
+
+- `"none"` — legacy behaviour: estimate the threshold from the top/bottom band.
+- `"first"` — the first frame of a session is a dedicated background reference.
+  It is stored as a rejected frame (`background reference frame`), receives no
+  observation, and is not used in the fit. Later frames are thresholded on
+  `image - reference`.
+- `"median"` — the first `background_frames` frames are buffered and combined
+  per pixel; the moving sphere is suppressed by `background_percentile`. All
+  buffered frames are then analyzed with the resulting reference, so no frame is
+  wasted.
+
+The `"median"` reference is built in row chunks to keep peak memory bounded.
+`background_percentile` should usually be below `50` when the foreground is
+brighter than the background. A reference built from a *different* session is
+not valid: scene changes dominate, so always record the reference in the same
+session as the calibration frames.
+
+With a background reference, the automatic threshold is computed on the
+difference image. `bg_threshold_method = "mad"` uses
+`median + bg_noise_sigma * 1.4826 * MAD`, and `"percentile"` uses
+`bg_color_est_perc`, both floored at the difference median. A fixed
+`fixed_bg_threshold > 0` is applied directly to the difference image and is
+often the simplest choice for a clean 2D station.
 
 ## `[analysis.sphere_projection]`
 
@@ -350,9 +399,13 @@ center_shift_tolerance = 0.01
 max_outliers = 0.02
 outlier_confidence = 0.999
 outlier_cluster_guard = true
+nozzle_direction = "along_z"
 
 [analysis.background]
-fixed_bg_threshold = 0
+background_mode = "median"
+background_frames = 15
+background_percentile = 20.0
+fixed_bg_threshold = 20
 bg_height_pxs = 250
 bg_threshold_method = "percentile"
 bg_color_est_perc = 99.99

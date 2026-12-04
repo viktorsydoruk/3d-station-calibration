@@ -18,8 +18,8 @@ Status legend: `idea` / `needs decision` / `ready` / `in progress` / `done`.
 | T3 | [#3](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/3) | Estimate `cx, cy` from semi-major-axis directions | geometry | Low | M | idea / research, likely weak for current optics |
 | T4 | [#4](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/4) | Store centre points in the Ice pipeline | ice, storage | High | M | done |
 | T5 | [#5](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/5) | Alternative way to find the sphere | vision | Medium | M-L | idea, needs benchmark |
-| T6 | [#6](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/6) | Support other nozzle directions | vision, robot, storage | Medium* | L | needs decision |
-| T7 | [#7](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/7) | First frame is only background | pipeline | Low-Medium | S | mostly already safe; improvement optional |
+| T6 | [#6](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/6) | Support other nozzle directions | vision, robot, storage | Medium* | L | in progress: `auto` + `along_z` shipped |
+| T7 | [#7](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/7) | First frame is only background | pipeline | Low-Medium | S | done |
 
 GitLab is the canonical tracker; work items `#1`-`#7` correspond to `T1`-`T7`. The
 GitHub repository is only a publication mirror.
@@ -335,6 +335,13 @@ the robot/camera geometry must be revisited.
 **Open question:** is the nozzle always parallel to camera `Y` on the real
 stations? If yes, close this item with a documented limitation.
 
+**Resolution (2026-12-04):** the `along_z` case (2D station, nozzle pointing
+away from the camera) is implemented. `get_nozzle_end_home_position` now accepts
+a camera-frame unit `nozzle_direction_vector`, `CalibrationObservation`
+accepts direction `0`, and the full sphere silhouette is fitted without a
+nozzle-side cut. Other named presets and an image-plane angular direction remain
+open.
+
 ---
 
 ## T7. What if the first frame is just a background?
@@ -373,3 +380,10 @@ from a stored reference.
 
 **Open question:** is the first background frame intentional? If yes, should it
 be a reference for background subtraction, or simply ignored?
+
+**Resolution (2026-12-04):** `background_mode = "first" | "median"` treats the
+frame(s) as an explicit per-pixel reference. The reference frame is stored as a
+rejected row with `background reference frame`, keeps its CSV row, and does not
+contribute to the fit. Automatic "no foreground" detection remains optional.
+Real 2D-station validation requires the nozzle head/holder to be covered with a
+dark material so the sphere is the only bright island.

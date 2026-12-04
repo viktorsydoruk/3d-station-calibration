@@ -20,6 +20,10 @@ __all__ = [
     "get_radius_outlier_mask",
     "filtering_data_by_radius",
     "adjust_image_center_points",
+    "BACKGROUND_REFERENCE_REASON",
+    "BackgroundModel",
+    "build_background",
+    "difference_threshold",
 ]
 
 from .analysis import (
@@ -30,6 +34,12 @@ from .analysis import (
     filtering_data_by_radius,
     get_radius_outlier_mask,
     get_sphere_centers_and_blur_sigmas,
+)
+from .background import (
+    BACKGROUND_REFERENCE_REASON,
+    BackgroundModel,
+    build_background,
+    difference_threshold,
 )
 from .geometry import adjust_image_center_points
 from .io import decode_image, load_image, split_image

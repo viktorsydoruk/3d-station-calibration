@@ -272,7 +272,8 @@ class ReadinessPolicy:
 
         if used_directions is not None:
             directions = {int(value) for value in used_directions}
-            if len(directions) > 1 or not directions.issubset({-1, 1}):
+            # 0 is the along_z sentinel: no image-plane nozzle direction.
+            if len(directions) > 1 or not directions.issubset({-1, 0, 1}):
                 return ReadinessStatus(
                     ready=False,
                     reason=StopReason.MIXED_DIRECTIONS,

@@ -188,6 +188,151 @@ def test_load_all_points_with_metadata_accepts_legacy_cache(
     assert loaded[9][0] == ""
 
 
+def _point_cache_args() -> dict:
+    return {
+        "robot_positions": np.zeros((2, 3)),
+        "center_points": np.zeros((2, 2)),
+        "radii": np.ones(2),
+        "sigmas": np.ones(2),
+        "image_sizes": np.full((2, 2), 100.0),
+        "directions": np.ones(2, dtype=np.int8),
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"center_points": np.zeros((2, 3))}, "center_points"),
+        ({"image_sizes": np.zeros((3, 2))}, "image_sizes"),
+        ({"radii": np.ones(1)}, "radii and sigmas"),
+        ({"sigmas": np.ones(1)}, "radii and sigmas"),
+        ({"directions": np.ones(1, dtype=np.int8)}, "directions"),
+        ({"center_covariances": np.zeros((2, 2))}, "center_covariances"),
+        ({"binary_radii": np.ones(1)}, "binary_radii"),
+        ({"edge_methods": "subpixel"}, "single string"),
+        ({"edge_methods": ["subpixel"]}, "edge_methods"),
+        ({"fallback_reasons": ["only one"]}, "fallback_reasons"),
+    ],
+)
+def test_store_all_points_rejects_mismatched_columns(
+    tmp_path: Path,
+    overrides: dict,
+    message: str,
+) -> None:
+    args = _point_cache_args()
+    args.update(overrides)
+
+    with pytest.raises(ValueError, match=message):
+        store_all_points(tmp_path / "points.dat", **args)
+
+
+def test_point_cache_accepts_pre_split_covariance_columns(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "all_points.dat"
+    store_all_points(
+        point_file,
+        np.zeros((2, 3)),
+        np.zeros((2, 2)),
+        np.ones(2),
+        np.ones(2),
+        np.full((2, 2), 100.0),
+        np.ones(2, dtype=np.int8),
+        center_covariances=np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+    )
+
+    loaded = load_all_points_with_covariances(point_file)
+
+    np.testing.assert_allclose(
+        loaded[6],
+        [
+            [[1.0, 2.0], [2.0, 3.0]],
+            [[4.0, 5.0], [5.0, 6.0]],
+        ],
+    )
+
+
+def test_load_all_points_rejects_empty_cache(tmp_path: Path) -> None:
+    point_file = tmp_path / "empty.dat"
+    point_file.write_text("", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="missing required column 'Xr'"):
+        load_all_points(point_file)
+
+
+def test_load_all_points_reports_empty_required_cell(tmp_path: Path) -> None:
+    point_file = tmp_path / "empty_cell.dat"
+    point_file.write_text(
+        "Xr\tYr\tZr\tXc\tYc\tradius\tsigma border\t"
+        "image height\timage width\tnozzle_direction\n"
+        "\t2\t3\t10\t20\t100\t2\t2000\t3000\t1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="column 'Xr' is empty at row 2"):
+        load_all_points(point_file)
+
+
+def test_load_all_points_reports_non_numeric_required_cell(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "bad_value.dat"
+    point_file.write_text(
+        "Xr\tYr\tZr\tXc\tYc\tradius\tsigma border\t"
+        "image height\timage width\tnozzle_direction\n"
+        "1\t2\t3\t10\t20\tnot-a-number\t2\t2000\t3000\t1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="column 'radius' is not numeric at row 2",
+    ):
+        load_all_points(point_file)
+
+
+def test_point_cache_accepts_single_text_value_for_one_point(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "single.dat"
+    store_all_points(
+        point_file,
+        np.zeros((1, 3)),
+        np.zeros((1, 2)),
+        np.ones(1),
+        np.ones(1),
+        np.full((1, 2), 100.0),
+        np.ones(1, dtype=np.int8),
+        edge_methods="subpixel",
+        fallback_reasons="manual",
+    )
+
+    loaded = load_all_points_with_metadata(point_file)
+
+    assert loaded[8][0] == "subpixel"
+    assert loaded[9][0] == "manual"
+
+
+def test_load_all_points_keeps_optional_blank_and_invalid_cells(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "optional_cells.dat"
+    point_file.write_text(
+        "Xr\tYr\tZr\tXc\tYc\tradius\tsigma border\t"
+        "image height\timage width\tnozzle_direction\t"
+        "binary_radius\tedge_method\tfallback_reason\n"
+        "1\t2\t3\t10\t20\t100\t2\t2000\t3000\t1\t\t\n"
+        "4\t5\t6\t30\t40\t101\t3\t2000\t3000\t-1\tbad\t\t\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_all_points_with_metadata(point_file)
+
+    assert np.all(np.isnan(loaded[7]))
+    assert list(loaded[8]) == ["unknown", "unknown"]
+    assert list(loaded[9]) == ["", ""]
+
+
 def test_point_cache_failure_leaves_existing_file_untouched(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

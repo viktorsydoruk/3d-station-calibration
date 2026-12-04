@@ -20,19 +20,18 @@ import numpy as np
 
 from ..debug import DebugInfo
 from ..models import CalibrationObservation, ObservationRejection
+from ..pointcache import build_point_cache, write_point_cache
 from ..session import CalibrationSession
 from ..settings import Settings
 from ..storage import (
-    load_all_points_with_covariances,
+    load_all_points_with_metadata,
     load_robot_positions,
     search_images,
-    store_all_points,
 )
 from ..vision import (
     ImageAnalysisResult,
     SphereObservation,
     analyze_images,
-    filtering_data_by_radius,
     get_radius_outlier_mask,
 )
 from .base import ObservationDataset
@@ -145,6 +144,8 @@ def _make_observation(
     source: str | None,
     center_covariance: np.ndarray | None = None,
     binary_radius: float | None = None,
+    edge_method: str | None = None,
+    fallback_reason: str | None = None,
 ) -> CalibrationObservation:
     return CalibrationObservation(
         robot_position=robot_position,
@@ -156,6 +157,8 @@ def _make_observation(
         source=source,
         center_covariance=center_covariance,
         binary_radius=binary_radius,
+        edge_method=edge_method or "unknown",
+        fallback_reason=fallback_reason,
     )
 
 
@@ -184,6 +187,8 @@ def _observations_from_rows(
     source_names: Sequence[str] | None = None,
     center_covariances: np.ndarray | None = None,
     binary_radii: np.ndarray | None = None,
+    edge_methods: np.ndarray | None = None,
+    fallback_reasons: np.ndarray | None = None,
 ) -> tuple[CalibrationObservation, ...]:
     observations = []
     for index in np.flatnonzero(valid_mask):
@@ -200,6 +205,16 @@ def _observations_from_rows(
         binary_radius = None
         if binary_radii is not None and np.isfinite(binary_radii[index]):
             binary_radius = float(binary_radii[index])
+        edge_method = (
+            str(edge_methods[int(index)])
+            if edge_methods is not None
+            else "unknown"
+        )
+        fallback_reason = (
+            str(fallback_reasons[int(index)])
+            if fallback_reasons is not None
+            else None
+        )
         observations.append(
             _make_observation(
                 robot_position=robot_positions[index],
@@ -211,6 +226,8 @@ def _observations_from_rows(
                 source=source,
                 center_covariance=covariance,
                 binary_radius=binary_radius,
+                edge_method=edge_method,
+                fallback_reason=fallback_reason,
             )
         )
     return tuple(observations)
@@ -296,7 +313,10 @@ class FolderCalibrationSource:
             image_sizes,
             directions,
             center_covariances,
-        ) = load_all_points_with_covariances(point_file)
+            binary_radii,
+            edge_methods,
+            fallback_reasons,
+        ) = load_all_points_with_metadata(point_file)
 
         valid_mask = _valid_mask(
             robot_positions,
@@ -316,6 +336,9 @@ class FolderCalibrationSource:
             valid_mask,
             source_names=[str(point_file)] * len(robot_positions),
             center_covariances=center_covariances,
+            binary_radii=binary_radii,
+            edge_methods=edge_methods,
+            fallback_reasons=fallback_reasons,
         )
 
         rejections = []
@@ -443,77 +466,44 @@ class FolderCalibrationSource:
         if self.settings.debug and self.settings.subpixel_edges:
             self._store_sphere_analysis_figure(image_filenames, analyses)
 
-        n_images = len(analyses)
-        center_points = np.full((n_images, 2), np.nan, dtype=np.float64)
-        radii = np.full(n_images, np.nan, dtype=np.float64)
-        sigmas = np.full(n_images, np.nan, dtype=np.float64)
-        center_covariances = np.full((n_images, 2, 2), np.nan, dtype=np.float64)
-        binary_radii = np.full(n_images, np.nan, dtype=np.float64)
-        image_sizes = np.empty((n_images, 2), dtype=np.float64)
-        directions = np.empty(n_images, dtype=np.int8)
-
-        for index, analysis in enumerate(analyses):
-            image_sizes[index] = analysis.image_shape
-            directions[index] = analysis.direction
-            if analysis.observation is not None:
-                center_points[index] = [analysis.observation.x, analysis.observation.y]
-                radii[index] = analysis.observation.radius
-                sigmas[index] = analysis.observation.sigma
-                if analysis.observation.center_covariance is not None:
-                    center_covariances[index] = (
-                        analysis.observation.center_covariance
-                    )
-                if analysis.observation.binary_radius is not None:
-                    binary_radii[index] = analysis.observation.binary_radius
+        cache = build_point_cache(zip(robot_positions, analyses))
 
         # Preserve the folder cache: radius outliers are stored as NaN, even though
         # the session receives the raw observations and applies the same filter.
-        storage_radii = radii.copy()
-        storage_sigmas = sigmas.copy()
-        filtering_data_by_radius(
-            image_filenames,
-            center_points,
-            storage_sigmas,
-            storage_radii,
+        write_point_cache(
+            self.settings.all_center_points_file,
+            cache,
+            image_filenames=image_filenames,
             print_debug=self.print_debug,
             debug_folder=self.settings.debug_folder,
-            reference_radii=binary_radii,
-        )
-        store_all_points(
-            self.settings.all_center_points_file,
-            robot_positions,
-            center_points,
-            storage_radii,
-            storage_sigmas,
-            image_sizes,
-            directions,
-            center_covariances,
         )
 
         valid_mask = _valid_mask(
-            robot_positions,
-            center_points,
-            radii,
-            sigmas,
-            image_sizes,
-            directions,
+            cache.robot_positions,
+            cache.center_points,
+            cache.radii,
+            cache.sigmas,
+            cache.image_sizes,
+            cache.directions,
         )
         observations = _observations_from_rows(
-            robot_positions,
-            center_points,
-            radii,
-            sigmas,
-            directions,
-            image_sizes,
+            cache.robot_positions,
+            cache.center_points,
+            cache.radii,
+            cache.sigmas,
+            cache.directions,
+            cache.image_sizes,
             valid_mask,
             source_names=[str(filename) for filename in image_filenames],
-            center_covariances=center_covariances,
-            binary_radii=binary_radii,
+            center_covariances=cache.center_covariances,
+            binary_radii=cache.binary_radii,
+            edge_methods=cache.edge_methods,
+            fallback_reasons=cache.fallback_reasons,
         )
         fit_observations = _without_radius_outliers(
             observations,
-            radii[valid_mask],
-            sigmas[valid_mask],
+            cache.radii[valid_mask],
+            cache.sigmas[valid_mask],
         )
 
         rejections = []
@@ -541,7 +531,7 @@ class FolderCalibrationSource:
             observations=observations,
             fit_observations=fit_observations,
             rejections=tuple(rejections),
-            image_size_xy=_image_size_xy(image_sizes),
+            image_size_xy=_image_size_xy(cache.image_sizes),
             from_stored_data=False,
         )
 

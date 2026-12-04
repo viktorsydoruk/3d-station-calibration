@@ -6,6 +6,28 @@ calendar versioning in the form `YYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+## [2026.12.04.0] - 2026-12-04
+
+### Added
+
+- Point-cache provenance columns `binary_radius`, `edge_method`, and
+  `fallback_reason`. The cache loader still accepts legacy 10- and 13-column
+  files, where the new fields read as `NaN` / `unknown`.
+- Ice sessions now write `<data>/output/CalibrationAllPoints.dat` on `finish`,
+  `close`, and `abort`, independently of `archive_sessions`. The cache keeps one
+  row per received frame, including rejections as `NaN`, so a served session can
+  be audited or replayed with the folder workflow.
+
+### Changed
+
+- With `subpixel_edges = true`, a frame whose sub-pixel refinement would fall
+  back to the binary circle is now rejected instead of silently accepted. Both
+  failure sites are covered: too few sub-pixel edge points and a failed
+  border-sigma fit on the sub-pixel circle.
+- Centre-covariance weighting remains all-or-nothing, but now logs how many fit
+  observations lack a covariance when it falls back to an unweighted fit.
+- Batch analysis logs counts for each edge method.
+
 ## [2026.11.20.1] - 2026-11-20
 
 ### Changed

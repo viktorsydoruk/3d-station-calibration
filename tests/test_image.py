@@ -13,12 +13,15 @@ import pytest
 
 import station_calibration.vision.analysis as image_module
 import station_calibration.vision.detection as detection_module
-from station_calibration import DebugInfo
+from station_calibration import DebugInfo, EdgeMethod
 from station_calibration.vision import (
+    SphereFitResult,
     analyze_image,
     analyze_image_array,
     analyze_image_bytes,
     decode_image,
+    edge_method_counts,
+    format_edge_method_counts,
     get_radius_outlier_mask,
     get_sphere_centers_and_blur_sigmas,
     load_image,
@@ -27,6 +30,7 @@ from station_calibration.vision import (
 from station_calibration.vision.debug import debug_images_storing
 from station_calibration.vision.detection import (
     estimate_direction,
+    find_sphere_on_mask,
     find_the_sphere_on_mask,
     fit_circle_with_covariance,
     get_bg_noise_threshold,
@@ -393,22 +397,24 @@ def test_subpixel_edges_fall_back_when_crossings_are_missing(monkeypatch) -> Non
 
     integer = find_the_sphere_on_mask(mask, **kwargs)
     subpixel = find_the_sphere_on_mask(mask, image_gray=image, **kwargs)
+    provenance = find_sphere_on_mask(mask, image_gray=image, **kwargs)
 
     assert integer is not None
     assert subpixel is not None
     assert subpixel[2] == pytest.approx(integer[2], abs=1e-9)
+    assert provenance is not None
+    assert provenance.edge_method is EdgeMethod.BINARY_FALLBACK
+    assert provenance.fallback_reason == "too few sub-pixel edge points"
 
 
-def test_analyze_image_subpixel_falls_back_when_sigma_fails(monkeypatch) -> None:
+def test_analyze_image_rejects_subpixel_sigma_failure(monkeypatch) -> None:
     image_gray, _ = _synthetic_image()
     calls: list[float] = []
 
     def fake_sigma(*args, **kwargs) -> float | None:
         del kwargs
         calls.append(float(args[3]))
-        if len(calls) == 1:
-            return None
-        return 2.5
+        return None
 
     monkeypatch.setattr(image_module, "get_blur_sigma", fake_sigma)
 
@@ -418,10 +424,13 @@ def test_analyze_image_subpixel_falls_back_when_sigma_fails(monkeypatch) -> None
         **_analysis_kwargs(),
     )
 
-    assert result.reason is None
-    assert result.observation is not None
-    assert result.observation.sigma == pytest.approx(2.5)
-    assert len(calls) == 2
+    # A sub-pixel frame with no usable border sigma is rejected instead of
+    # silently switching to the binary circle.
+    assert result.observation is None
+    assert result.reason == "sub-pixel border sigma cannot be estimated"
+    assert result.edge_method is EdgeMethod.BINARY_FALLBACK
+    assert result.fallback_reason == "sub-pixel border-sigma fit failed"
+    assert len(calls) == 1
 
 
 def test_analyze_image_subpixel_edges_improve_radius() -> None:
@@ -915,6 +924,114 @@ def test_analyze_image_reports_unusable_background_threshold(
     assert result.reason == "background threshold is outside the usable range"
 
 
+def _stub_analysis_image() -> np.ndarray:
+    image = np.zeros((300, 400), dtype=np.uint8)
+    image[0, 0] = 255
+    return image
+
+
+def _binary_fit() -> SphereFitResult:
+    return SphereFitResult(
+        x=100.0,
+        y=200.0,
+        radius=50.0,
+        center_covariance=np.eye(2),
+        edge_method=EdgeMethod.BINARY,
+    )
+
+
+def test_analyze_image_rejects_when_subpixel_binary_probe_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(image_module, "estimate_direction", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(
+        image_module,
+        "get_forground_mask",
+        lambda *args, **kwargs: np.ones((300, 400), bool),
+    )
+    monkeypatch.setattr(
+        image_module,
+        "find_sphere_on_mask",
+        lambda *args, **kwargs: None,
+    )
+
+    result = analyze_image(
+        _stub_analysis_image(),
+        fixed_bg_threshold=30,
+        subpixel_edges=True,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.observation is None
+    assert result.reason == "sphere is not found or out of FOV"
+
+
+def test_analyze_image_rejects_when_subpixel_fit_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(image_module, "estimate_direction", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(
+        image_module,
+        "get_forground_mask",
+        lambda *args, **kwargs: np.ones((300, 400), bool),
+    )
+    fits = iter([_binary_fit(), None])
+    monkeypatch.setattr(
+        image_module,
+        "find_sphere_on_mask",
+        lambda *args, **kwargs: next(fits),
+    )
+
+    result = analyze_image(
+        _stub_analysis_image(),
+        fixed_bg_threshold=30,
+        subpixel_edges=True,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.observation is None
+    assert result.reason == "sphere is not found or out of FOV"
+
+
+def test_analyze_image_rejects_subpixel_binary_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(image_module, "estimate_direction", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(
+        image_module,
+        "get_forground_mask",
+        lambda *args, **kwargs: np.ones((300, 400), bool),
+    )
+    fallback = SphereFitResult(
+        x=101.0,
+        y=201.0,
+        radius=51.0,
+        center_covariance=np.eye(2),
+        edge_method=EdgeMethod.BINARY_FALLBACK,
+        fallback_reason="too few sub-pixel edge points",
+    )
+    fits = iter([_binary_fit(), fallback])
+    monkeypatch.setattr(
+        image_module,
+        "find_sphere_on_mask",
+        lambda *args, **kwargs: next(fits),
+    )
+
+    result = analyze_image(
+        _stub_analysis_image(),
+        fixed_bg_threshold=30,
+        subpixel_edges=True,
+        print_debug=DebugInfo(False),
+    )
+
+    assert result.observation is None
+    assert result.reason == (
+        "sub-pixel edge refinement failed: too few sub-pixel edge points"
+    )
+    assert result.edge_method is EdgeMethod.BINARY_FALLBACK
+    assert result.fallback_reason == "too few sub-pixel edge points"
+
+
 def test_analyze_image_reports_missing_sphere(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -923,7 +1040,7 @@ def test_analyze_image_reports_missing_sphere(
         image_module, "get_forground_mask", lambda *args, **kwargs: np.zeros((300, 400), bool)
     )
     monkeypatch.setattr(
-        image_module, "find_the_sphere_on_mask", lambda *args, **kwargs: None
+        image_module, "find_sphere_on_mask", lambda *args, **kwargs: None
     )
 
     image = np.zeros((300, 400), dtype=np.uint8)
@@ -949,8 +1066,14 @@ def test_analyze_image_reports_missing_sigma(
     )
     monkeypatch.setattr(
         image_module,
-        "find_the_sphere_on_mask",
-        lambda *args, **kwargs: (100.0, 200.0, 50.0),
+        "find_sphere_on_mask",
+        lambda *args, **kwargs: SphereFitResult(
+            x=100.0,
+            y=200.0,
+            radius=50.0,
+            center_covariance=np.eye(2),
+            edge_method=EdgeMethod.BINARY,
+        ),
     )
     monkeypatch.setattr(image_module, "get_blur_sigma", lambda *args, **kwargs: None)
 
@@ -1122,3 +1245,17 @@ def test_storage_radius_filter_can_use_a_reference() -> None:
     )
     assert np.isfinite(radii).all()
     assert np.isfinite(sigmas).all()
+
+
+def test_edge_method_counts_handle_unknown_values_and_empty_input() -> None:
+    assert edge_method_counts(
+        [EdgeMethod.SUBPIXEL, "binary_fallback", "not-a-method"]
+    ) == {
+        "subpixel": 1,
+        "binary_fallback": 1,
+        "unknown": 1,
+    }
+    assert format_edge_method_counts([]) == "no frames"
+    assert format_edge_method_counts(
+        [EdgeMethod.BINARY, EdgeMethod.BINARY, EdgeMethod.SUBPIXEL]
+    ) == "binary=2, subpixel=1"

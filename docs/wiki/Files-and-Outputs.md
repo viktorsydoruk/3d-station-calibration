@@ -41,7 +41,9 @@ image/CSV/result files go directly into `data`:
 │     ├─ image_0002.tif
 │     ├─ ...
 │     ├─ calibration_result.yaml
-│     └─ session.yaml
+│     ├─ session.yaml
+│     └─ output/
+│        └─ CalibrationAllPoints.dat    point cache (always written)
 └─ 20261104_0810/
    ├─ config.toml
    └─ data/
@@ -76,6 +78,12 @@ fitted one-sigma arrays in both workflows. `session.yaml` records the procedure
 ID, the date/config/data paths, session start and end times, package version,
 and image count.
 
+The point cache is written to `<data>/output/CalibrationAllPoints.dat` on
+`finish`, `close`, and `abort`, regardless of `archive_sessions`. It contains
+one row per received frame, including rejected frames, so a session served over
+Ice can be audited or replayed with the folder workflow even when the image
+archive is disabled.
+
 ## Point cache
 
 `output/CalibrationAllPoints.dat` is a tab-separated table with one row per
@@ -85,7 +93,7 @@ failed run leaves the previous cache intact.
 Header:
 
 ```text
-Xr  Yr  Zr  Xc  Yc  radius  sigma border  image height  image width  nozzle_direction  center_cov_xx  center_cov_xy  center_cov_yy
+Xr  Yr  Zr  Xc  Yc  radius  sigma border  image height  image width  nozzle_direction  center_cov_xx  center_cov_xy  center_cov_yy  binary_radius  edge_method  fallback_reason
 ```
 
 | Column | Meaning |
@@ -98,14 +106,25 @@ Xr  Yr  Zr  Xc  Yc  radius  sigma border  image height  image width  nozzle_dire
 | `image width` | Image width in pixels |
 | `nozzle_direction` | `+1` top, `-1` bottom, `0` undefined |
 | `center_cov_xx`, `center_cov_xy`, `center_cov_yy` | Symmetric 2×2 centre covariance in pixels² from the circle fit |
+| `binary_radius` | Radius of the binary-mask circle, used as the method-independent radius reference |
+| `edge_method` | `binary`, `subpixel`, `binary_fallback`, or `unknown` |
+| `fallback_reason` | Why a requested sub-pixel refinement fell back to the binary circle |
+
+`edge_method` and `fallback_reason` record how each frame's edge was measured.
+With `subpixel_edges = true`, a frame that would need the binary fallback is
+rejected rather than silently accepted, but its row is kept with
+`edge_method = binary_fallback` and the reason so the cache explains the
+rejection. Rejected frames keep their robot position, image shape, and
+direction, with `NaN` in the measurement columns.
 
 Invalid rows and radius outliers are stored as `NaN` in `radius`,
-`sigma border`, and the covariance columns; centre coordinates are kept when
-they were detected. On load, a row is valid only when all values are finite,
-`radius > 0`, `sigma >= 0`, the image shape is positive, and the direction is
-`±1`. The covariance columns are optional: caches written by older versions
-contain only the first ten columns and load with `NaN` covariances, which
-disables centre weighting for that cache.
+`sigma border`, and the covariance columns; centre coordinates and
+`binary_radius` are kept when they were detected. On load, a row is valid only
+when all values are finite, `radius > 0`, `sigma >= 0`, the image shape is
+positive, and the direction is `±1`. The covariance and provenance columns are optional: caches
+written by older versions contain only the first ten columns and load with
+`NaN` covariances and `edge_method = unknown`, which disables centre weighting
+for that cache.
 
 Because the cache is already filtered, loading it disables the session's radius
 filter. Use `--no-load-stored-data` to re-analyze images and regenerate it.

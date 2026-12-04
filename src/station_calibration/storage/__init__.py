@@ -9,6 +9,7 @@ __all__ = [
     "store_all_points",
     "load_all_points",
     "load_all_points_with_covariances",
+    "load_all_points_with_metadata",
     "RESULT_SCHEMA_VERSION",
     "NOZZLE_UNCERTAINTY_SCHEMA_VERSION",
     "NOZZLE_HOME_DECIMALS",
@@ -18,7 +19,12 @@ __all__ = [
 ]
 
 from .inputs import load_robot_positions, search_images
-from .points import load_all_points, load_all_points_with_covariances, store_all_points
+from .points import (
+    load_all_points,
+    load_all_points_with_covariances,
+    load_all_points_with_metadata,
+    store_all_points,
+)
 from .results import (
     NOZZLE_HOME_DECIMALS,
     NOZZLE_UNCERTAINTY_SCHEMA_VERSION,

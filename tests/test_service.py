@@ -13,7 +13,9 @@ import pytest
 
 import station_calibration.service as service_module
 from station_calibration import (
+    CalibrationObservation,
     CalibrationService,
+    EdgeMethod,
     ImageAnalysisResult,
     Settings,
     SphereObservation,
@@ -196,6 +198,75 @@ def test_service_turns_analysis_exception_into_rejection(
     assert "RuntimeError" in rejection.reason
     assert "bad frame" in rejection.reason
     assert rejection.source == "camera-1"
+
+
+def test_service_records_frames_for_the_point_cache(tmp_path: Path) -> None:
+    service = CalibrationService(_settings(tmp_path), fit_every_n=None)
+    rejected = ImageAnalysisResult(
+        observation=None,
+        direction=-1,
+        image_shape=(900, 1200),
+        reason="sphere is not found or out of FOV",
+        edge_method=EdgeMethod.BINARY_FALLBACK,
+        fallback_reason="too few sub-pixel edge points",
+    )
+    accepted = ImageAnalysisResult(
+        observation=SphereObservation(
+            x=600.0,
+            y=650.0,
+            radius=12.0,
+            sigma=1.5,
+            binary_radius=13.0,
+            edge_method=EdgeMethod.SUBPIXEL,
+        ),
+        direction=1,
+        image_shape=(900, 1200),
+        edge_method=EdgeMethod.SUBPIXEL,
+    )
+
+    service.add_analysis(rejected, np.array([1.0, 2.0, 3.0]))
+    service.add_analysis(accepted, np.array([4.0, 5.0, 6.0]))
+
+    assert len(service.frames) == 2
+    cache = service.point_cache_data()
+    assert len(cache) == 2
+    np.testing.assert_allclose(
+        cache.robot_positions,
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+    )
+    assert np.isnan(cache.radii[0])
+    assert cache.radii[1] == pytest.approx(12.0)
+    assert list(cache.edge_methods) == ["binary_fallback", "subpixel"]
+    assert list(cache.fallback_reasons) == [
+        "too few sub-pixel edge points",
+        "",
+    ]
+
+
+def test_service_records_manual_observation_for_the_point_cache(
+    tmp_path: Path,
+) -> None:
+    service = CalibrationService(_settings(tmp_path), fit_every_n=None)
+    observation = CalibrationObservation(
+        robot_position=np.array([1.0, 2.0, 3.0]),
+        image_center=np.array([600.0, 650.0]),
+        radius=12.0,
+        sigma=1.5,
+        direction=1,
+        image_shape=(900, 1200),
+        binary_radius=13.0,
+        edge_method=EdgeMethod.BINARY,
+        fallback_reason="manual",
+    )
+
+    service.add_observation(observation)
+
+    assert len(service.frames) == 1
+    cache = service.point_cache_data()
+    np.testing.assert_allclose(cache.center_points, [[600.0, 650.0]])
+    assert cache.binary_radii[0] == pytest.approx(13.0)
+    assert cache.edge_methods[0] == "binary"
+    assert cache.fallback_reasons[0] == "manual"
 
 
 def test_service_delegates_readiness_and_stop_request(tmp_path: Path) -> None:

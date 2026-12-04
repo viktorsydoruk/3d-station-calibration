@@ -150,6 +150,22 @@ scans the adaptive diameter becomes more repeatable (`5.972` / `5.966 mm`
 versus `5.969` / `5.982 mm`), while the calibration RMSE changes by `+0.12`
 and `+0.01 px`.
 
+#### Fallback and provenance
+
+Sub-pixel refinement can fail even when the binary mask circle is sound: fewer
+than the minimum number of rays survive the nozzle sector and quality checks,
+the trimmed sub-pixel circle fit is degenerate, or the border-sigma fit fails on
+the sub-pixel circle. With `subpixel_edges = true`, these frames are **rejected**
+instead of being accepted with the binary circle. Mixing the two edge estimators
+inside one calibration would bias the apparent sphere diameter and silently
+disable centre-covariance weighting, so the rejection is intentional.
+
+The reason is preserved. Every analysis result and every stored observation
+carries `edge_method` (`binary`, `subpixel`, `binary_fallback`, or `unknown`) and
+a `fallback_reason`. The point cache keeps a row for rejected frames as well, so
+`CalibrationAllPoints.dat` shows exactly which frames fell back and why. Batch
+analysis also logs the method counts.
+
 #### Broad validation (black backgrounds)
 
 The blur-aware search was validated in a full A/B run over 11 calibration

@@ -11,12 +11,14 @@ import numpy as np
 
 from .debug import DebugInfo
 from .models import CalibrationObservation, CalibrationResult, ObservationRejection
+from .pointcache import PointCacheData, build_point_cache
 from .readiness import ReadinessStatus
 from .session import CalibrationSession
 from .settings import Settings
 from .stop import StopReason
 from .vision import (
     ImageAnalysisResult,
+    SphereObservation,
     analyze_image,
     analyze_image_bytes,
     split_image,
@@ -54,12 +56,27 @@ class CalibrationService:
             )
         )
         self._image_index = 0
+        self._frames: list[tuple[np.ndarray, ImageAnalysisResult]] = []
+
+    @property
+    def frames(self) -> tuple[tuple[np.ndarray, ImageAnalysisResult], ...]:
+        """Per-frame analyses in arrival order, including rejected frames."""
+        return tuple(
+            (robot_position.copy(), analysis)
+            for robot_position, analysis in self._frames
+        )
+
+    def point_cache_data(self) -> PointCacheData:
+        """Return the point-cache columns for every frame received so far."""
+        return build_point_cache(self._frames)
 
     def add_observation(self,
                         observation: CalibrationObservation,
                         *,
                         fit: bool | None = None) -> CalibrationResult | None:
         """Add one already analyzed observation."""
+        if isinstance(observation, CalibrationObservation):
+            self._record_observation(observation)
         return self.session.add_observation(observation, fit=fit)
 
     def add_analysis(self,
@@ -69,11 +86,42 @@ class CalibrationService:
                      source: str | None = None,
                      fit: bool | None = None) -> CalibrationResult | None:
         """Add one analyzed image and its matching robot position."""
+        self._frames.append(
+            (
+                np.asarray(robot_position, dtype=np.float64).reshape(3).copy(),
+                analysis,
+            )
+        )
         return self.session.add_analysis(
             analysis,
             robot_position,
             source=source,
             fit=fit,
+        )
+
+    def _record_observation(self, observation: CalibrationObservation) -> None:
+        """Record an already analyzed observation for the point cache."""
+        reconstructed = ImageAnalysisResult(
+            observation=SphereObservation(
+                x=float(observation.image_center[0]),
+                y=float(observation.image_center[1]),
+                radius=observation.radius,
+                sigma=observation.sigma,
+                center_covariance=observation.center_covariance,
+                binary_radius=observation.binary_radius,
+                edge_method=observation.edge_method,
+                fallback_reason=observation.fallback_reason,
+            ),
+            direction=observation.direction,
+            image_shape=observation.image_shape,
+            edge_method=observation.edge_method,
+            fallback_reason=observation.fallback_reason,
+        )
+        self._frames.append(
+            (
+                observation.robot_position.copy(),
+                reconstructed,
+            )
         )
 
     def add_rejection(self, rejection: ObservationRejection) -> None:
@@ -149,10 +197,17 @@ class CalibrationService:
         except Exception as exc:  # noqa: BLE001 - bad frames must not abort the RPC
             reason = f"image analysis failed: {type(exc).__name__}: {exc}"
             self.print_debug(reason)
-            self.add_rejection(
-                ObservationRejection(reason=reason, source=source)
+            return self.add_analysis(
+                ImageAnalysisResult(
+                    observation=None,
+                    direction=0,
+                    image_shape=(0, 0),
+                    reason=reason,
+                ),
+                robot_position,
+                source=source,
+                fit=fit,
             )
-            return None
 
         return self.add_analysis(
             analysis,

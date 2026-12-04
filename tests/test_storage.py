@@ -19,6 +19,7 @@ from station_calibration.storage import (
     calibration_document,
     load_all_points,
     load_all_points_with_covariances,
+    load_all_points_with_metadata,
     load_robot_positions,
     search_images,
     store_all_points,
@@ -125,6 +126,66 @@ def test_load_all_points_with_covariances_accepts_legacy_cache(
     assert loaded[0].shape == (1, 3)
     assert loaded[6].shape == (1, 2, 2)
     assert np.all(np.isnan(loaded[6]))
+
+
+def test_point_cache_round_trip_preserves_edge_provenance(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "all_points.dat"
+    store_all_points(
+        point_file,
+        np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+        np.array([[10.0, 20.0], [np.nan, np.nan]]),
+        np.array([100.0, np.nan]),
+        np.array([2.0, np.nan]),
+        np.array([[2000.0, 3000.0], [2000.0, 3000.0]]),
+        np.array([1, -1], dtype=np.int8),
+        edge_methods=["subpixel", "binary_fallback"],
+        binary_radii=np.array([101.0, np.nan]),
+        fallback_reasons=["", "too few\nsub-pixel edge points"],
+    )
+
+    (
+        robot_positions,
+        center_points,
+        radii,
+        sigmas,
+        image_sizes,
+        directions,
+        covariances,
+        binary_radii,
+        edge_methods,
+        fallback_reasons,
+    ) = load_all_points_with_metadata(point_file)
+
+    np.testing.assert_array_equal(robot_positions, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    np.testing.assert_array_equal(directions, [1, -1])
+    np.testing.assert_allclose(binary_radii, [101.0, np.nan], equal_nan=True)
+    assert list(edge_methods) == ["subpixel", "binary_fallback"]
+    assert list(fallback_reasons) == ["", "too few sub-pixel edge points"]
+    # A rejected row keeps its provenance but no covariance.
+    assert np.all(np.isnan(covariances[1]))
+
+
+def test_load_all_points_with_metadata_accepts_legacy_cache(
+    tmp_path: Path,
+) -> None:
+    point_file = tmp_path / "legacy.dat"
+    point_file.write_text(
+        "Xr\tYr\tZr\tXc\tYc\tradius\tsigma border\t"
+        "image height\timage width\tnozzle_direction\n"
+        "1\t2\t3\t10\t20\t100\t2\t2000\t3000\t1\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_all_points_with_metadata(point_file)
+
+    assert loaded[0].shape == (1, 3)
+    assert loaded[6].shape == (1, 2, 2)
+    assert np.all(np.isnan(loaded[6]))
+    assert np.isnan(loaded[7][0])
+    assert loaded[8][0] == "unknown"
+    assert loaded[9][0] == ""
 
 
 def test_point_cache_failure_leaves_existing_file_untouched(

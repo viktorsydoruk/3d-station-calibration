@@ -28,7 +28,11 @@ from station_calibration.ice.archive import (  # noqa: E402
     TIFF_COMPRESSION,
     SessionArchive,
 )
+from station_calibration import DebugInfo, EdgeMethod  # noqa: E402
 from station_calibration.support import ReportPrecision  # noqa: E402
+from station_calibration.pointcache import build_point_cache  # noqa: E402
+from station_calibration.storage import load_all_points_with_metadata  # noqa: E402
+from station_calibration.vision import ImageAnalysisResult, SphereObservation  # noqa: E402
 from station_calibration.ice import server as ice_server  # noqa: E402
 import station_calibration.ice.client as client_module  # noqa: E402
 from station_calibration.ice.client import CalibrationIceClient  # noqa: E402
@@ -142,6 +146,7 @@ def _make_servant(
     *,
     procedures_root: Path | None = None,
     procedure_ids: tuple[int, ...] = (1,),
+    archive_sessions: bool = True,
 ) -> tuple[CalibrationIceServant, FakeService]:
     root = procedures_root or _make_procedure_root(
         tmp_path,
@@ -188,6 +193,7 @@ def _make_servant(
 
     def _factory(settings):
         settings.fix_cx_cy = False
+        settings.archive_sessions = archive_sessions
         return service
 
     servant = CalibrationIceServant(
@@ -356,6 +362,146 @@ def test_adapter_archives_session_images_csv_and_result(
     assert metadata["session"]["procedure_id"] == 1
     assert metadata["session"]["session_folder"] == str(session)
     assert metadata["session"]["config_file"] == str(session / "config.toml")
+
+
+def test_adapter_writes_point_cache_when_archiving_is_disabled(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    servant, service = _make_servant(
+        tmp_path,
+        monkeypatch,
+        archive_sessions=False,
+    )
+    servant.init(1)
+    assert servant._archive is None
+
+    accepted = ImageAnalysisResult(
+        observation=SphereObservation(
+            x=10.0,
+            y=20.0,
+            radius=100.0,
+            sigma=2.0,
+            center_covariance=np.array([[0.01, 0.0], [0.0, 0.01]]),
+            binary_radius=101.0,
+            edge_method=EdgeMethod.SUBPIXEL,
+        ),
+        direction=1,
+        image_shape=(2048, 2448),
+        edge_method=EdgeMethod.SUBPIXEL,
+    )
+    rejected = ImageAnalysisResult(
+        observation=None,
+        direction=-1,
+        image_shape=(2048, 2448),
+        reason="sub-pixel edge refinement failed",
+        edge_method=EdgeMethod.BINARY_FALLBACK,
+        fallback_reason="too few sub-pixel edge points",
+    )
+    cache = build_point_cache(
+        [
+            (np.array([1.0, 2.0, 3.0]), accepted),
+            (np.array([4.0, 5.0, 6.0]), rejected),
+        ]
+    )
+    service.point_cache_data = lambda: cache
+    service.print_debug = DebugInfo(False)
+
+    assert servant.finish() is True
+
+    point_file = Path(servant._settings.all_center_points_file)
+    assert point_file.is_file()
+    loaded = load_all_points_with_metadata(point_file)
+    assert loaded[0].shape == (2, 3)
+    np.testing.assert_allclose(loaded[0], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert np.isnan(loaded[2][1])
+    assert np.isnan(loaded[7][1])
+    assert list(loaded[8]) == ["subpixel", "binary_fallback"]
+    assert list(loaded[9]) == ["", "too few sub-pixel edge points"]
+
+
+def test_adapter_writes_point_cache_when_finish_has_no_result(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    servant, service = _make_servant(
+        tmp_path,
+        monkeypatch,
+        archive_sessions=False,
+    )
+    servant.init(1)
+    rejected = ImageAnalysisResult(
+        observation=None,
+        direction=1,
+        image_shape=(2048, 2448),
+        reason="sphere is not found or out of FOV",
+    )
+    accepted = ImageAnalysisResult(
+        observation=SphereObservation(
+            x=10.0,
+            y=20.0,
+            radius=100.0,
+            sigma=2.0,
+            edge_method=EdgeMethod.BINARY,
+        ),
+        direction=1,
+        image_shape=(2048, 2448),
+        edge_method=EdgeMethod.BINARY,
+    )
+    cache = build_point_cache(
+        [
+            (np.array([1.0, 2.0, 3.0]), rejected),
+            (np.array([4.0, 5.0, 6.0]), accepted),
+        ]
+    )
+    service.point_cache_data = lambda: cache
+    service.print_debug = DebugInfo(False)
+    service.last_result = None
+
+    assert servant.finish() is False
+
+    point_file = Path(servant._settings.all_center_points_file)
+    assert point_file.is_file()
+    loaded = load_all_points_with_metadata(point_file)
+    assert loaded[0].shape == (2, 3)
+    assert np.isnan(loaded[2][0])
+    assert loaded[2][1] == pytest.approx(100.0)
+
+
+def test_adapter_finish_survives_point_cache_failure(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    servant, service = _make_servant(
+        tmp_path,
+        monkeypatch,
+        archive_sessions=False,
+    )
+    servant.init(1)
+    accepted = ImageAnalysisResult(
+        observation=SphereObservation(
+            x=10.0,
+            y=20.0,
+            radius=100.0,
+            sigma=2.0,
+            edge_method=EdgeMethod.BINARY,
+        ),
+        direction=1,
+        image_shape=(2048, 2448),
+        edge_method=EdgeMethod.BINARY,
+    )
+    cache = build_point_cache([(np.array([1.0, 2.0, 3.0]), accepted)])
+    service.point_cache_data = lambda: cache
+    service.print_debug = DebugInfo(False)
+    monkeypatch.setattr(
+        adapter_module,
+        "write_point_cache",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disk full")),
+    )
+
+    assert servant.finish() is True
+    assert "point cache write failed" in capsys.readouterr().err
 
 
 def _archive_result() -> SimpleNamespace:

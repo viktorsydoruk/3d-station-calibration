@@ -32,10 +32,12 @@ from .procedures import ProcedureRegistry, ProcedureSession  # noqa: E402
 from ..calibration import calculate_calibration_errors  # noqa: E402
 from ..debug import DebugInfo  # noqa: E402
 from ..models import CalibrationResult  # noqa: E402
+from ..pointcache import write_point_cache  # noqa: E402
 from ..robot import get_nozzle_end_home_position  # noqa: E402
 from ..service import CalibrationService  # noqa: E402
 from ..settings import Settings  # noqa: E402
 from ..sources.folder import observations_to_arrays  # noqa: E402
+from ..vision.models import format_edge_method_counts  # noqa: E402
 
 __all__ = ["CalibrationIceServant"]
 
@@ -79,6 +81,8 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
         self._error_cache_value: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
         self._archive: SessionArchive | None = None
         self._procedure_session: ProcedureSession | None = None
+        self._point_cache_file: Path | None = None
+        self._point_cache_frame_count = 0
 
     @property
     def procedures_root(self) -> Path:
@@ -230,6 +234,7 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
         is a no-op.
         """
         with self._lock:
+            self._write_point_cache()
             if self._archive is not None:
                 self._archive.close()
             self._service = None
@@ -237,6 +242,8 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
             self._archive = None
             self._procedure_session = None
             self._active_procedure_id = None
+            self._point_cache_file = None
+            self._point_cache_frame_count = 0
             self._session_has_data = False
             self._session_finished = False
             self._nozzle_cache_key = None
@@ -255,19 +262,24 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
             if self._service is None:
                 return False
             try:
-                result = self._service.finish()
-            except Exception as exc:
-                print(
-                    f"finish failed: {type(exc).__name__}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                return False
-            if result is None:
-                return False
-            self._remember_result(result)
-            self._session_finished = True
-            return True
+                try:
+                    result = self._service.finish()
+                except Exception as exc:
+                    print(
+                        f"finish failed: {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return False
+                if result is None:
+                    return False
+                self._remember_result(result)
+                self._session_finished = True
+                return True
+            finally:
+                # Persist the cache even when the final fit fails or produces
+                # no result; the frames received so far are still auditable.
+                self._write_point_cache()
 
     def calibrate(self, *args: Any, **kwargs: Any) -> list[float]:
         """Legacy operation retained by the contract; no result is produced."""
@@ -319,6 +331,8 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
         self._settings = settings
         self._service = service
         self._archive = archive
+        self._point_cache_file = settings.all_center_points_file
+        self._point_cache_frame_count = 0
         self._active_procedure_id = procedure_id
         self._procedure_session = profile
         self._session_has_data = False
@@ -352,12 +366,56 @@ class CalibrationIceServant(CalibrationPhenoseederIcing):
     def close(self) -> None:
         """Finalize the active session archive and close its CSV file."""
         with self._lock:
+            self._write_point_cache()
             if self._archive is not None:
                 self._archive.close()
 
     def _remember_result(self, result: Any | None) -> None:
         if result is not None and self._archive is not None:
             self._archive.write_result(result, errors=self._result_errors(result))
+        if result is not None:
+            self._write_point_cache()
+
+    def _write_point_cache(self) -> None:
+        """Write the per-frame point cache next to the archived session.
+
+        The cache is written for every served session, independent of
+        ``archive_sessions``.  It contains one row per received frame,
+        including rejected frames, so a later folder run can audit or replay
+        the exact observations used by the live fit.
+        """
+        if self._point_cache_file is None or self._service is None:
+            return
+        point_cache_data = getattr(self._service, "point_cache_data", None)
+        if point_cache_data is None:
+            return
+        cache = point_cache_data()
+        if len(cache) == 0 or len(cache) == self._point_cache_frame_count:
+            return
+
+        print_debug = (
+            getattr(self._service, "print_debug", None)
+            or self._print_debug
+            or DebugInfo()
+        )
+        try:
+            write_point_cache(
+                self._point_cache_file,
+                cache,
+                print_debug=print_debug,
+                debug_folder=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the RPC alive
+            print(
+                f"point cache write failed: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        self._point_cache_frame_count = len(cache)
+        print_debug(
+            "edge methods: " + format_edge_method_counts(cache.edge_methods)
+        )
 
     def _result_errors(self, result: Any) -> dict[str, np.ndarray] | None:
         """Return the fitted one-sigma arrays keyed like the result document."""

@@ -4,6 +4,7 @@
 """Domain models shared by calibration sources, sessions, and interfaces."""
 
 __all__ = [
+    "EdgeMethod",
     "CalibrationObservation",
     "ObservationRejection",
     "CalibrationResult",
@@ -12,9 +13,40 @@ __all__ = [
 ]
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 import numpy as np
 from scipy.optimize import OptimizeResult
+
+
+class EdgeMethod(StrEnum):
+    """How the sphere boundary behind an observation was measured.
+
+    ``BINARY`` is the normal mask-contour path and is used when sub-pixel
+    refinement is disabled.  ``SUBPIXEL`` is the 50 % intensity-crossing path.
+    ``BINARY_FALLBACK`` records that sub-pixel refinement was requested but the
+    binary circle had to be used; production analysis rejects these frames.
+    ``UNKNOWN`` is used for observations loaded from caches written before the
+    provenance columns existed.
+    """
+
+    UNKNOWN = "unknown"
+    BINARY = "binary"
+    SUBPIXEL = "subpixel"
+    BINARY_FALLBACK = "binary_fallback"
+
+
+def coerce_edge_method(value: str | EdgeMethod | None) -> EdgeMethod:
+    """Return a valid :class:`EdgeMethod`, treating ``None`` as unknown."""
+    if value is None:
+        return EdgeMethod.UNKNOWN
+    try:
+        return EdgeMethod(value)
+    except ValueError:
+        valid = ", ".join(method.value for method in EdgeMethod)
+        raise ValueError(
+            f"edge_method must be one of {valid}, got {value!r}"
+        ) from None
 
 
 def validate_center_covariance(
@@ -92,6 +124,8 @@ class CalibrationObservation:
     source: str | None = None
     center_covariance: np.ndarray | None = None
     binary_radius: float | None = None
+    edge_method: EdgeMethod | str = EdgeMethod.UNKNOWN
+    fallback_reason: str | None = None
 
     def __post_init__(self) -> None:
         robot_position = np.array(self.robot_position, dtype=np.float64, copy=True)
@@ -129,12 +163,20 @@ class CalibrationObservation:
         object.__setattr__(self, "robot_position", robot_position)
         object.__setattr__(self, "image_center", image_center)
         center_covariance = validate_center_covariance(self.center_covariance)
+        edge_method = coerce_edge_method(self.edge_method)
+        fallback_reason = (
+            None
+            if self.fallback_reason is None
+            else (str(self.fallback_reason).strip() or None)
+        )
 
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "sigma", sigma)
         object.__setattr__(self, "direction", direction)
         object.__setattr__(self, "image_shape", image_shape)
         object.__setattr__(self, "center_covariance", center_covariance)
+        object.__setattr__(self, "edge_method", edge_method)
+        object.__setattr__(self, "fallback_reason", fallback_reason)
 
 
 @dataclass(frozen=True)

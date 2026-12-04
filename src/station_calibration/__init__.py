@@ -36,6 +36,7 @@ __all__ = [
     "ReadinessStatus",
     "ReadinessTolerances",
     # Domain models and session
+    "EdgeMethod",
     "CalibrationObservation",
     "ObservationRejection",
     "CalibrationResult",
@@ -94,6 +95,7 @@ __all__ = [
     "store_all_points",
     "load_all_points",
     "load_all_points_with_covariances",
+    "load_all_points_with_metadata",
     "RESULT_SCHEMA_VERSION",
     "NOZZLE_UNCERTAINTY_SCHEMA_VERSION",
     "calibration_document",
@@ -133,6 +135,7 @@ from .models import (
     SIGMA_OFFSET,
     CalibrationObservation,
     CalibrationResult,
+    EdgeMethod,
     ObservationRejection,
 )
 from .storage import (
@@ -141,6 +144,7 @@ from .storage import (
     calibration_document,
     load_all_points,
     load_all_points_with_covariances,
+    load_all_points_with_metadata,
     load_robot_positions,
     search_images,
     store_all_points,

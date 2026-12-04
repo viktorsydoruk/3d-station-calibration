@@ -11,6 +11,7 @@ __all__ = [
     "smooth_1D_array",
     "fit_circle",
     "fit_circle_with_covariance",
+    "find_sphere_on_mask",
     "find_the_sphere_on_mask",
     "get_cut_sphere_mask",
     "gaussian_model",
@@ -21,6 +22,9 @@ __all__ = [
 import cv2
 import numpy as np
 from scipy.optimize import curve_fit
+
+from ..models import EdgeMethod
+from .models import SphereFitResult
 
 # A sub-pixel circle fit is only accepted when enough rays resolve the edge and
 # the fitted points survive the MAD trim.  The binary mask remains the fallback
@@ -515,26 +519,31 @@ def _subpixel_search_window(radius: float,
     return min(search, max_search), max_search
 
 
-def find_the_sphere_on_mask(forground_mask: np.ndarray,
-                            n_mov_aver: int = 11,
-                            sphere_center_to_nozzle_part: float = 0.3,
-                            direction: int = 1,
-                            min_bg_pixels_on_edges: int = 5,
-                            return_covariance: bool = False,
-                            image_gray: np.ndarray | None = None,
-                            edge_search_px: int | None = None,
-                            ) -> tuple[float, float, float] | tuple[float, float, float, np.ndarray] | None:
+def find_sphere_on_mask(forground_mask: np.ndarray,
+                        n_mov_aver: int = 11,
+                        sphere_center_to_nozzle_part: float = 0.3,
+                        direction: int = 1,
+                        min_bg_pixels_on_edges: int = 5,
+                        image_gray: np.ndarray | None = None,
+                        edge_search_px: int | None = None,
+                        ) -> SphereFitResult | None:
     """
-        Function to find the sphere which is at the lowest positon of the forground mask with only one island
+        Find the sphere at the lowest position of a one-island foreground mask.
+
+        When ``image_gray`` is given the silhouette is refined to the sub-pixel
+        50 % intensity crossing.  If that refinement does not produce a usable
+        circle, the binary mask circle is returned with
+        ``edge_method = binary_fallback`` and a ``fallback_reason`` so the
+        caller can reject the frame explicitly.
+
     :param forground_mask: forground mask with only one island where sphere is located
     :param n_mov_aver: moving avarage to estimate roughly the center of the sphere
     :param sphere_center_to_nozzle_part: part of the sphere between center and nozzle that should be taken into account
     :param direction: direction for calculations (1 - nozzle on the top, -1 - nozzle on the bottom)
     :param min_bg_pixels_on_edges: minimum number of pixels between the edge of the image and a sphere mask
-    :param return_covariance: whether to append the fitted centre covariance to the result
     :param image_gray: optional gray-scale image; when given, radial edges are refined to the sub-pixel 50 % intensity crossing
     :param edge_search_px: optional search window for the sub-pixel crossing in pixels
-    :return: x, y and radius of the sphere or None if something is not right
+    :return: fitted circle with its edge-method provenance, or None
     """
     if direction not in [1, -1]:
         raise ValueError('direction must be either 1 or -1')
@@ -625,6 +634,8 @@ def find_the_sphere_on_mask(forground_mask: np.ndarray,
         all_sel_y[0::2] = y_0 + row_offset
         all_sel_y[1::2] = y_0 + row_offset
 
+        edge_method = EdgeMethod.BINARY
+        fallback_reason: str | None = None
         if image_gray is not None:
             x_c_int, y_c_int, radius_int = fit_circle(all_sel_x, all_sel_y)
 
@@ -677,13 +688,19 @@ def find_the_sphere_on_mask(forground_mask: np.ndarray,
                     search_px=max_search,
                 )
 
-            if sub_x.size >= _MIN_SUBPIXEL_POINTS:
+            if sub_x.size < _MIN_SUBPIXEL_POINTS:
+                fallback_reason = "too few sub-pixel edge points"
+            else:
                 try:
                     x_c, y_c, radius = fit_circle(sub_x, sub_y)
                 except (ValueError, np.linalg.LinAlgError):
-                    pass
+                    fallback_reason = "sub-pixel circle fit failed"
                 else:
-                    if np.isfinite(radius) and radius > 0:
+                    if not (np.isfinite(radius) and radius > 0):
+                        fallback_reason = (
+                            "sub-pixel circle fit returned a non-finite radius"
+                        )
+                    else:
                         residual = np.hypot(sub_x - x_c, sub_y - y_c) - radius
                         median = float(np.median(residual))
                         mad = 1.4826 * float(np.median(np.abs(residual - median)))
@@ -697,12 +714,59 @@ def find_the_sphere_on_mask(forground_mask: np.ndarray,
                         ):
                             all_sel_x = sub_x[keep]
                             all_sel_y = sub_y[keep]
+                            edge_method = EdgeMethod.SUBPIXEL
+                        else:
+                            fallback_reason = (
+                                "too few sub-pixel edge points after trimming"
+                            )
 
-        if return_covariance:
-            return fit_circle_with_covariance(all_sel_x, all_sel_y)
-        return fit_circle(all_sel_x, all_sel_y)
+            if edge_method is not EdgeMethod.SUBPIXEL:
+                edge_method = EdgeMethod.BINARY_FALLBACK
+
+        x_c, y_c, radius, center_covariance = fit_circle_with_covariance(
+            all_sel_x,
+            all_sel_y,
+        )
+        return SphereFitResult(
+            x=x_c,
+            y=y_c,
+            radius=radius,
+            center_covariance=center_covariance,
+            edge_method=edge_method,
+            fallback_reason=fallback_reason,
+        )
     except Exception:  # noqa: BLE001 - degenerate masks mean no detection
         return None
+
+
+def find_the_sphere_on_mask(forground_mask: np.ndarray,
+                            n_mov_aver: int = 11,
+                            sphere_center_to_nozzle_part: float = 0.3,
+                            direction: int = 1,
+                            min_bg_pixels_on_edges: int = 5,
+                            return_covariance: bool = False,
+                            image_gray: np.ndarray | None = None,
+                            edge_search_px: int | None = None,
+                            ) -> tuple[float, float, float] | tuple[float, float, float, np.ndarray] | None:
+    """Backward-compatible tuple wrapper around :func:`find_sphere_on_mask`.
+
+    The optional covariance returned here is the analytic covariance of the
+    final circle fit, regardless of which edge method produced that circle.
+    """
+    fit = find_sphere_on_mask(
+        forground_mask,
+        n_mov_aver=n_mov_aver,
+        sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
+        direction=direction,
+        min_bg_pixels_on_edges=min_bg_pixels_on_edges,
+        image_gray=image_gray,
+        edge_search_px=edge_search_px,
+    )
+    if fit is None:
+        return None
+    if return_covariance:
+        return fit.x, fit.y, fit.radius, fit.center_covariance
+    return fit.x, fit.y, fit.radius
 
 
 def get_cut_sphere_mask(x_c_pos: float,

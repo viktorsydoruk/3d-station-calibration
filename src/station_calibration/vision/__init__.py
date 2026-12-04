@@ -4,8 +4,11 @@
 """Image loading, sphere detection, and single-image analysis."""
 
 __all__ = [
+    "SphereFitResult",
     "SphereObservation",
     "ImageAnalysisResult",
+    "edge_method_counts",
+    "format_edge_method_counts",
     "load_image",
     "decode_image",
     "split_image",
@@ -30,4 +33,10 @@ from .analysis import (
 )
 from .geometry import adjust_image_center_points
 from .io import decode_image, load_image, split_image
-from .models import ImageAnalysisResult, SphereObservation
+from .models import (
+    ImageAnalysisResult,
+    SphereFitResult,
+    SphereObservation,
+    edge_method_counts,
+    format_edge_method_counts,
+)

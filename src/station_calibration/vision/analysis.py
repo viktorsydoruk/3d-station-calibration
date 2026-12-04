@@ -19,18 +19,23 @@ from pathlib import Path
 import numpy as np
 
 from ..debug import DebugInfo
+from ..models import EdgeMethod
 from .debug import _store_debug_image, debug_images_storing
 from .detection import (
     _background_prefix,
     estimate_direction,
-    find_the_sphere_on_mask,
+    find_sphere_on_mask,
     get_bg_noise_threshold,
     get_bg_value,
     get_blur_sigma,
     get_forground_mask,
 )
 from .io import decode_image, load_image, split_image
-from .models import ImageAnalysisResult, SphereObservation
+from .models import (
+    ImageAnalysisResult,
+    SphereObservation,
+    format_edge_method_counts,
+)
 
 
 def _background_stats_line(image_gray: np.ndarray,
@@ -118,10 +123,23 @@ def analyze_image(image_gray: np.ndarray,
     image_label = f"{image_index:>03d} image" if image_index is not None else "image"
     print_debug(f"{image_label} - direction: {direction:+}, ", end="")
 
-    def rejected(reason: str, **debug_kwargs) -> ImageAnalysisResult:
+    def rejected(
+        reason: str,
+        *,
+        edge_method: EdgeMethod | str = EdgeMethod.UNKNOWN,
+        fallback_reason: str | None = None,
+        **debug_kwargs,
+    ) -> ImageAnalysisResult:
         _store_debug_image(debug_imagefile, image_color, **debug_kwargs)
         print_debug(reason)
-        return ImageAnalysisResult(None, direction, image_shape, reason)
+        return ImageAnalysisResult(
+            None,
+            direction,
+            image_shape,
+            reason,
+            edge_method=edge_method,
+            fallback_reason=fallback_reason,
+        )
 
     # if direction is undefined the measurement should be skipped
     if direction == 0:
@@ -181,47 +199,60 @@ def analyze_image(image_gray: np.ndarray,
     # radii are systematically smaller and would otherwise make the same
     # high-radius frames look like outliers.
     binary_radius: float | None = None
+    fallback_reason: str | None = None
+    binary_fit = None
     if subpixel_edges:
-        binary_params = find_the_sphere_on_mask(
+        binary_fit = find_sphere_on_mask(
             forground_mask,
             n_mov_aver=n_mov_aver,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
-            return_covariance=False,
             image_gray=None,
         )
-        if binary_params is None:
+        if binary_fit is None:
             return rejected("sphere is not found or out of FOV")
-        binary_radius = float(binary_params[2])
-        sphere_params = find_the_sphere_on_mask(
+        binary_radius = float(binary_fit.radius)
+        fit = find_sphere_on_mask(
             forground_mask,
             n_mov_aver=n_mov_aver,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
-            return_covariance=estimate_center_covariance,
             image_gray=image_gray,
         )
+        if fit is None:
+            return rejected("sphere is not found or out of FOV")
+        if fit.edge_method is not EdgeMethod.SUBPIXEL:
+            fallback_reason = fit.fallback_reason or "sub-pixel edge refinement failed"
+            return rejected(
+                f"sub-pixel edge refinement failed: {fallback_reason}",
+                x_c_pos=fit.x,
+                y_c_pos=fit.y,
+                radius=fit.radius,
+                edge_method=EdgeMethod.BINARY_FALLBACK,
+                fallback_reason=fallback_reason,
+            )
     else:
-        sphere_params = find_the_sphere_on_mask(
+        fit = find_sphere_on_mask(
             forground_mask,
             n_mov_aver=n_mov_aver,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
-            return_covariance=estimate_center_covariance,
             image_gray=None,
         )
+        if fit is None:
+            return rejected("sphere is not found or out of FOV")
 
-    if sphere_params is None:
-        return rejected("sphere is not found or out of FOV")
-
-    if len(sphere_params) == 4:
-        x_c_pos, y_c_pos, radius, center_covariance = sphere_params
-    else:
-        x_c_pos, y_c_pos, radius = sphere_params
-        center_covariance = None
+    x_c_pos = fit.x
+    y_c_pos = fit.y
+    radius = fit.radius
+    center_covariance = (
+        fit.center_covariance if estimate_center_covariance else None
+    )
+    edge_method = fit.edge_method
+    fallback_reason = fit.fallback_reason
 
     # getting the sigmas of edge blurring
     sigma = get_blur_sigma(
@@ -234,22 +265,19 @@ def analyze_image(image_gray: np.ndarray,
         border_thickness=blur_est_border_thickness,
     )
 
-    if sigma is None and subpixel_edges and binary_params is not None:
-        # A biased sub-pixel circle can make the border-sigma fit fail even
-        # though the binary detection is sound.  Fall back to that circle rather
-        # than rejecting a frame the binary path would accept.
-        x_c_pos, y_c_pos, radius = binary_params[:3]
-        center_covariance = None
-        sigma = get_blur_sigma(
-            image_gray,
-            x_c_pos,
-            y_c_pos,
-            radius + min_bg_pixels_on_edges,
-            sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
-            direction=direction,
-            border_thickness=blur_est_border_thickness,
+    if sigma is None and subpixel_edges:
+        # The binary circle is deliberately not used as a fallback here: mixing
+        # edge estimators would bias the sphere diameter and silently disable
+        # covariance weighting for the whole fit.  Reject the frame instead and
+        # keep the provenance in the point cache.
+        return rejected(
+            "sub-pixel border sigma cannot be estimated",
+            x_c_pos=x_c_pos,
+            y_c_pos=y_c_pos,
+            radius=radius,
+            edge_method=EdgeMethod.BINARY_FALLBACK,
+            fallback_reason="sub-pixel border-sigma fit failed",
         )
-        print_debug("sub-pixel sigma failed; using binary circle")
 
     if sigma is None:
         return rejected(
@@ -257,6 +285,8 @@ def analyze_image(image_gray: np.ndarray,
             x_c_pos=x_c_pos,
             y_c_pos=y_c_pos,
             radius=radius,
+            edge_method=edge_method,
+            fallback_reason=fallback_reason,
         )
 
     print_debug(f"sphere center: ({x_c_pos:>07.2f}, {y_c_pos:>07.2f}), radius: {radius:0.2f}, border sigma: {sigma:>5.2f} "
@@ -279,9 +309,13 @@ def analyze_image(image_gray: np.ndarray,
             sigma,
             center_covariance=center_covariance,
             binary_radius=binary_radius,
+            edge_method=edge_method,
+            fallback_reason=fallback_reason,
         ),
         direction,
         image_shape,
+        edge_method=edge_method,
+        fallback_reason=fallback_reason,
     )
 
 
@@ -348,7 +382,7 @@ def filtering_data_by_radius(image_filenames: list[Path],
     """
     # filtering by radius
     bad_mask = get_radius_outlier_mask(radii, sigmas, reference_radii)
-    if print_debug.debug and debug_folder is not None:
+    if print_debug.debug and debug_folder is not None and image_filenames:
         for each_arg_bad_est in np.arange(len(radii))[bad_mask]:
             try:
                 _, image_color = load_image(image_filenames[each_arg_bad_est])
@@ -436,6 +470,12 @@ def analyze_images(image_filenames: list[Path],
             )
         analyses.append(analysis)
 
+    print_debug(
+        "edge methods: "
+        + format_edge_method_counts(
+            analysis.edge_method for analysis in analyses
+        )
+    )
     return analyses
 
 

@@ -512,6 +512,8 @@ class CalibrationSession:
             source=source,
             center_covariance=analysis.observation.center_covariance,
             binary_radius=analysis.observation.binary_radius,
+            edge_method=analysis.observation.edge_method,
+            fallback_reason=analysis.observation.fallback_reason,
         )
         return self.add_observation(observation, fit=fit)
 
@@ -592,23 +594,26 @@ class CalibrationSession:
                 self._observations[index] for index in fit_observation_indices
             ]
             fit_covariances = None
-            if fit_observations and all(
-                observation.center_covariance is not None
+            n_missing_covariance = sum(
+                observation.center_covariance is None
                 for observation in fit_observations
-            ):
+            )
+            if fit_observations and n_missing_covariance == 0:
                 fit_covariances = np.stack(
                     [
                         observation.center_covariance
                         for observation in fit_observations
                     ]
                 )
-            elif any(
-                observation.center_covariance is not None
-                for observation in fit_observations
-            ):
+            elif n_missing_covariance:
+                # Deliberate all-or-nothing policy: mixing weighted and
+                # unweighted residuals would make their relative scale
+                # arbitrary.  Log the decision so a legacy cache or a manual
+                # observation cannot silently disable centre weighting.
                 self.print_debug(
-                    "centre covariance is missing for some observations; "
-                    "using an unweighted fit"
+                    "centre covariance weighting disabled: "
+                    f"{n_missing_covariance} of {len(fit_observations)} fit "
+                    "observations have no centre covariance"
                 )
 
             (

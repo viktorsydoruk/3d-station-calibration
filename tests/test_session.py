@@ -710,6 +710,32 @@ def test_session_falls_back_when_center_covariances_are_partial(
     assert fake_fit.calls[-1]["center_covariances"] is None
 
 
+def test_session_logs_when_center_covariance_weighting_is_disabled(
+    tmp_path: Path,
+    fake_fit: SimpleNamespace,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    session = CalibrationSession(
+        _settings(tmp_path, debug=True),
+        fit_every_n=None,
+    )
+    covariance = np.eye(2) * 0.01
+
+    for index in range(14):
+        session.add_observation(
+            _observation(
+                index,
+                center_covariance=covariance if index < 13 else None,
+            )
+        )
+    session.finish()
+
+    assert fake_fit.calls[-1]["center_covariances"] is None
+    captured = capsys.readouterr().out
+    assert "centre covariance weighting disabled" in captured
+    assert "1 of 14 fit observations have no centre covariance" in captured
+
+
 def _ready_session(
     tmp_path: Path,
     *,

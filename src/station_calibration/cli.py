@@ -208,6 +208,7 @@ def main(folder_to_analyze: str | Path, **opts) -> None:
                 radii=inlier_radii,
                 all_directions=inlier_directions,
                 max_n_sigma=max_n_sigma,
+                nozzle_direction_vector=settings.nozzle_direction_vector,
             )
         )
         intrinsic_std, distortion_std, rot_vec_std, tra_vec_std = calculate_calibration_errors(
@@ -294,26 +295,31 @@ def main(folder_to_analyze: str | Path, **opts) -> None:
             )[0]
             print_debug(back_projected_home_pos)
 
-            visualize_results(
-                rel_robot_positions=inlier_robot_positions,
-                center_points_adjusted=inlier_center_points,
-                extrinsic_matrix=extrinsic_matrix,
-                intrinsic_matrix=intrinsic_matrix,
-                radii=inlier_radii,
-                sigmas=inlier_sigmas,
-                image_size_xy=image_size_xy,
-                back_projected_home_pos=back_projected_home_pos,
-                closest_image_arg=closest_image_arg,
-                n_distortion_coefs=n_dist_coef,
-                debug_nozzle_and_home_pos=debug_nozzle_and_home_pos,
-                residuals=getattr(
-                    optimize_result,
-                    "raw_fun",
-                    optimize_result.fun,
-                ),
-                all_debug_data_to_store = all_debug_data_to_store,
-                debug_folder=settings.debug_folder,
-            )
+            try:
+                visualize_results(
+                    rel_robot_positions=inlier_robot_positions,
+                    center_points_adjusted=inlier_center_points,
+                    extrinsic_matrix=extrinsic_matrix,
+                    intrinsic_matrix=intrinsic_matrix,
+                    radii=inlier_radii,
+                    sigmas=inlier_sigmas,
+                    image_size_xy=image_size_xy,
+                    back_projected_home_pos=back_projected_home_pos,
+                    closest_image_arg=closest_image_arg,
+                    n_distortion_coefs=n_dist_coef,
+                    debug_nozzle_and_home_pos=debug_nozzle_and_home_pos,
+                    residuals=getattr(
+                        optimize_result,
+                        "raw_fun",
+                        optimize_result.fun,
+                    ),
+                    all_debug_data_to_store=all_debug_data_to_store,
+                    debug_folder=settings.debug_folder,
+                )
+            except Exception as error:  # noqa: BLE001 - plots are optional
+                # The calibration is already stored. A plotting failure must
+                # not turn a successful run into a failed one.
+                print(f"Warning: debug plots failed: {error}")
 
     except KeyboardInterrupt:
         print_debug(">>>> Interrupted by user <<<<")

@@ -153,8 +153,13 @@ class CalibrationObservation:
             raise ValueError(f"radius must be a positive finite value, got {radius}")
         if not np.isfinite(sigma) or sigma < 0:
             raise ValueError(f"sigma must be a non-negative finite value, got {sigma}")
-        if self.direction not in (-1, 1):
-            raise ValueError(f"direction must be -1 or 1, got {self.direction}")
+        # 0 is the image-plane sentinel for a nozzle pointing along the optical
+        # axis (the 2D-station / ``along_z`` case); it is not an undefined
+        # automatic estimate, which is rejected before an observation exists.
+        if self.direction not in (-1, 0, 1):
+            raise ValueError(
+                f"direction must be -1, 0, or 1, got {self.direction}"
+            )
         if len(image_shape) != 2 or any(value <= 0 for value in image_shape):
             raise ValueError(
                 f"image_shape must contain two positive values, got {image_shape}"

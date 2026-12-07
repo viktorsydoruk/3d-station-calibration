@@ -64,6 +64,8 @@ def test_visualize_results_writes_all_reporting_plots(tmp_path: Path) -> None:
         "n_sigma_estimation": {
             "n_sigmas": np.linspace(0.0, 4.0, 100),
             "std_radii": np.linspace(1.0, 0.1, 100),
+            "n_sigma_opt": 0.7,
+            "max_n_sigma": 0.6,
             "confidence": {
                 "ci_low": 0.5,
                 "ci_high": 0.8,
@@ -74,7 +76,9 @@ def test_visualize_results_writes_all_reporting_plots(tmp_path: Path) -> None:
             "radii": radii,
             "sigmas": sigmas,
             "coef_for_radii": coef_for_radii,
-            "n_sigma_est": 1.0,
+            "n_sigma_est": 0.6,
+            "n_sigma_opt": 0.7,
+            "max_n_sigma": 0.6,
         },
         "sphere_radius_vs_depth": {
             "z_pos": np.linspace(0.0, 50.0, n_points),

@@ -16,6 +16,8 @@ __all__ = ['Settings', 'PossibleOptions']
 import math
 import tomllib
 from pathlib import Path
+
+import numpy as np
 from typing import Any
 from typing import TypedDict
 from typing import Unpack
@@ -83,6 +85,10 @@ class PossibleOptions(TypedDict, total=False):
     bg_threshold_method: str
     bg_noise_sigma: float
     fixed_bg_threshold: float
+    background_mode: str
+    background_frames: int
+    background_percentile: float
+    nozzle_direction: str
     n_move_aver: int
     sphere_center_to_nozzle_part: float
     min_bg_pixels_on_edges: int
@@ -151,6 +157,10 @@ class Settings:
     bg_threshold_method: str
     bg_noise_sigma: float
     fixed_bg_threshold: float
+    background_mode: str
+    background_frames: int
+    background_percentile: float
+    nozzle_direction: str
     n_move_aver: int
     sphere_center_to_nozzle_part: float
     min_bg_pixels_on_edges: int
@@ -348,6 +358,18 @@ class Settings:
         self.outlier_cluster_guard = bool(
             self._get(analysis, "outlier_cluster_guard", True)
         )
+        direction = self._get(analysis, "nozzle_direction", "auto")
+        if not isinstance(direction, str):
+            raise TypeError(
+                "nozzle_direction must be a string, got "
+                f"{type(direction).__name__}"
+            )
+        self.nozzle_direction = direction.strip().lower()
+        if self.nozzle_direction not in ("auto", "along_z"):
+            raise ValueError(
+                "nozzle_direction must be 'auto' or 'along_z', got "
+                f"{direction!r}"
+            )
         fit_every_n = int(self._get(analysis, "fit_every_n", 1))
 
         if self.n_iterations < 1:
@@ -393,6 +415,18 @@ class Settings:
             self._get(bg, "bg_noise_sigma", 5.0),
             "bg_noise_sigma",
         )
+        mode = self._get(bg, "background_mode", "none")
+        if not isinstance(mode, str):
+            raise TypeError(
+                "background_mode must be a string, got "
+                f"{type(mode).__name__}"
+            )
+        self.background_mode = mode.strip().lower()
+        self.background_frames = int(self._get(bg, "background_frames", 1))
+        self.background_percentile = _finite_float(
+            self._get(bg, "background_percentile", 20.0),
+            "background_percentile",
+        )
 
         if self.fixed_bg_threshold < 0:
             raise ValueError(
@@ -414,6 +448,26 @@ class Settings:
         if self.bg_noise_sigma <= 0:
             raise ValueError(
                 f"bg_noise_sigma must be positive, got {self.bg_noise_sigma}"
+            )
+        if self.background_mode not in ("none", "first", "median"):
+            raise ValueError(
+                "background_mode must be 'none', 'first', or 'median', got "
+                f"{self.background_mode!r}"
+            )
+        if self.background_frames < 1:
+            raise ValueError(
+                "background_frames must be positive, got "
+                f"{self.background_frames}"
+            )
+        if self.background_mode == "median" and self.background_frames < 2:
+            raise ValueError(
+                "background_frames must be at least 2 in median mode, got "
+                f"{self.background_frames}"
+            )
+        if not 0 < self.background_percentile <= 100:
+            raise ValueError(
+                "background_percentile must be in (0, 100], got "
+                f"{self.background_percentile}"
             )
 
     def _init_sphere_projection(self) -> None:
@@ -809,6 +863,18 @@ class Settings:
     def uncertainty_report_file(self) -> Path:
         """Sidecar JSON report for the optional nozzle-uncertainty bootstrap."""
         return self.output_folder / self.uncertainty_report_filename
+
+    @property
+    def nozzle_direction_vector(self) -> np.ndarray | None:
+        """Camera-frame nozzle offset direction, or ``None`` for auto mode.
+
+        ``along_z`` selects the optical axis (positive z, away from the
+        camera).  ``auto`` keeps the historical per-observation vertical
+        direction and is therefore represented by ``None``.
+        """
+        if self.nozzle_direction == "along_z":
+            return np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        return None
 
     @property
     def n_distortion_coefs(self) -> int:

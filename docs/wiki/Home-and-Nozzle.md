@@ -157,8 +157,9 @@ sphere diameter, or systematic edge-extraction bias.
 
 ### 3. Offset from sphere centre to nozzle tip
 
-The nozzle is modelled as an offset from the sphere centre along the camera
-`±y` axis:
+The nozzle is modelled as an offset from the sphere centre along a unit
+direction in the camera frame. With the default `nozzle_direction = "auto"` the
+offset is along the camera `±y` axis:
 
 ```python
 direction = unique(directions)  # exactly one of +1 or -1
@@ -167,13 +168,22 @@ nozzle_cam = R @ sphere_home + offset_cam
 nozzle_robot = Rᵀ @ nozzle_cam
 ```
 
-Mixed or undefined directions are rejected instead of being averaged into a
-zero offset.
+A 2D station uses `nozzle_direction = "along_z"`: the nozzle points away from
+the camera, so the offset is along the optical axis and the image direction is
+`0`:
+
+```python
+offset_cam = [0, 0, sphere_radius]
+```
+
+Mixed or undefined automatic directions are rejected instead of being averaged
+into a zero offset. The `"along_z"` vector is supplied by
+`Settings.nozzle_direction_vector`; the estimator normalises it before use.
 
 Because `R` and `Rᵀ` cancel, this is equivalent to
 
 ```text
-nozzle_robot = sphere_home + Rᵀ · [0, sign·r, 0]
+nozzle_robot = sphere_home + Rᵀ · (radius · offset_direction)
 ```
 
 so only the orientation of the offset matters, not the extrinsic translation.
@@ -186,7 +196,7 @@ home is a post-fit function of the sphere home, the sphere radius, and the
 rotation:
 
 ```text
-nozzle_robot = sphere_home + sign * radius * Rᵀ · e_y
+nozzle_robot = sphere_home + radius · Rᵀ · offset_direction
 ```
 
 The sphere home and radius are not part of `OptimizeResult.jac`, so their
@@ -230,10 +240,12 @@ gate.
 ## Assumptions
 
 - The sphere is centred on the nozzle axis.
-- The nozzle offset is along the camera's `±y` axis, selected by the common image
-  direction (`+1` top, `-1` bottom).
-- All images use a consistent nozzle orientation; mixed directions raise an
-  error.
+- With `nozzle_direction = "auto"`, the nozzle offset is along the camera's
+  `±y` axis, selected by the common image direction (`+1` top, `-1` bottom).
+- With `nozzle_direction = "along_z"`, the nozzle offset is along the camera's
+  optical axis and the full sphere silhouette is fitted.
+- All images use a consistent nozzle orientation; mixed automatic directions
+  raise an error.
 - The quadratic mm/px fit is valid over the working depth range.
 - Enough points exist at varied depths for both the quartic sigma fit and the
   quadratic scale fit.

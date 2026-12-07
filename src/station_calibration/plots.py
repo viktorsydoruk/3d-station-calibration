@@ -146,12 +146,15 @@ def visualize_scale_coef_estimation(z_pos: np.ndarray,
 def visualize_n_sigma_estimation(n_sigmas: np.ndarray,
                                  std_radii: np.ndarray,
                                  debug_folder: Path,
-                                 confidence: dict[str, Any] | None = None) -> None:
+                                 confidence: dict[str, Any] | None = None,
+                                 n_sigma_opt: float | None = None,
+                                 max_n_sigma: float | None = None) -> None:
 
     apply_own_style_to_mpl()
     plt = _pyplot()
 
     plt.plot(n_sigmas, std_radii)
+    labelled = False
     if confidence is not None:
         ci_low = confidence.get("ci_low")
         ci_high = confidence.get("ci_high")
@@ -163,7 +166,25 @@ def visualize_n_sigma_estimation(n_sigmas: np.ndarray,
                 alpha=0.2,
                 label="95% bootstrap CI",
             )
-            plt.legend()
+            labelled = True
+    if n_sigma_opt is not None:
+        plt.axvline(
+            float(n_sigma_opt),
+            color="tab:green",
+            linestyle="--",
+            label=f"optimum = {float(n_sigma_opt):g}",
+        )
+        labelled = True
+    if max_n_sigma is not None:
+        plt.axvline(
+            float(max_n_sigma),
+            color="tab:red",
+            linestyle=":",
+            label=f"cap = {float(max_n_sigma):g}",
+        )
+        labelled = True
+    if labelled:
+        plt.legend()
 
     plt.xlabel("n_sigma (px)")
     plt.ylabel("std_radii (px)")
@@ -178,7 +199,9 @@ def visualize_sphere_radius_estimation(z_pos: np.ndarray,
                                        sigmas: np.ndarray,
                                        coef_for_radii: np.ndarray,
                                        n_sigma_est: float,
-                                       debug_folder: Path) -> None:
+                                       debug_folder: Path,
+                                       n_sigma_opt: float | None = None,
+                                       max_n_sigma: float | None = None) -> None:
     apply_own_style_to_mpl()
     plt = _pyplot()
 
@@ -188,7 +211,14 @@ def visualize_sphere_radius_estimation(z_pos: np.ndarray,
     plt.legend()
 
     sphere_radius = np.mean((radii-n_sigma_est*sigmas)*coef_for_radii)
-    plt.axhline(sphere_radius*2)
+    mean_label = f"mean diameter = {2*sphere_radius:0.3f} mm"
+    if (
+        max_n_sigma is not None
+        and n_sigma_opt is not None
+        and float(max_n_sigma) < float(n_sigma_opt)
+    ):
+        mean_label += f" (cap {float(max_n_sigma):g})"
+    plt.axhline(sphere_radius*2, label=mean_label)
 
     plt.xlabel("rel. z-depth (mm)")
     plt.ylabel("sphere diameter (mm)")

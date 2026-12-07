@@ -20,7 +20,12 @@ import numpy as np
 
 from ..debug import DebugInfo
 from ..models import EdgeMethod
-from .debug import _store_debug_image, debug_images_storing
+from .background import (
+    BACKGROUND_REFERENCE_REASON,
+    build_background,
+    difference_threshold,
+)
+from .debug import _store_debug_image, debug_images_storing, store_background_reference
 from .detection import (
     _background_prefix,
     estimate_direction,
@@ -61,6 +66,21 @@ def _background_stats_line(image_gray: np.ndarray,
     )
 
 
+def _difference_stats_line(difference: np.ndarray,
+                           percentile: float,
+                           threshold: float,
+                           foreground_fraction: float) -> str:
+    """Format background-subtraction diagnostics for the debug output."""
+    median = float(np.median(difference))
+    mad = float(np.median(np.abs(difference - median)))
+    percentile_value = float(np.percentile(difference, percentile))
+    return (
+        f"BG_diff: median={median:0.1f}, MAD={mad:0.2f}, "
+        f"p{percentile:g}={percentile_value:0.1f}, thr={threshold:0.1f}, "
+        f"fg={foreground_fraction:0.2%}"
+    )
+
+
 def analyze_image(image_gray: np.ndarray,
                   image_color: np.ndarray | None = None,
                   *,
@@ -79,6 +99,8 @@ def analyze_image(image_gray: np.ndarray,
                   store_debug_images: bool = False,
                   estimate_center_covariance: bool = True,
                   subpixel_edges: bool = False,
+                  background: np.ndarray | None = None,
+                  nozzle_direction: str = "auto",
                   ) -> ImageAnalysisResult:
     """
         Analyze one image and extract the sphere center, radius, edge blur and nozzle direction.
@@ -103,11 +125,24 @@ def analyze_image(image_gray: np.ndarray,
     :param store_debug_images: whether successful results should also store a debug image
     :param estimate_center_covariance: whether to propagate the circle-fit centre covariance
     :param subpixel_edges: whether to refine the silhouette edges to sub-pixel intensity crossings
+    :param background: optional per-pixel background reference; when given, the
+        foreground mask is built from ``image_gray - background`` instead of a
+        background band
+    :param nozzle_direction: ``"auto"`` keeps per-image vertical direction
+        estimation; ``"along_z"`` uses the full sphere silhouette and no
+        nozzle-side cut
     :return: analysis result with an observation or a rejection reason
     """
     method = str(bg_threshold_method).strip().lower()
     if method not in ("mad", "percentile"):
         raise ValueError("bg_threshold_method must be 'mad' or 'percentile'")
+    direction_mode = str(nozzle_direction).strip().lower()
+    if direction_mode not in ("auto", "along_z"):
+        raise ValueError(
+            "nozzle_direction must be 'auto' or 'along_z', got "
+            f"{nozzle_direction!r}"
+        )
+    full_sphere = direction_mode == "along_z"
     try:
         bg_noise_sigma = float(bg_noise_sigma)
     except (TypeError, ValueError):
@@ -118,10 +153,16 @@ def analyze_image(image_gray: np.ndarray,
     image_shape = (int(image_gray.shape[0]), int(image_gray.shape[1]))
     starting_time = time.perf_counter()
 
-    # getting the direction (1 - nozzle on the top, -1 - nozzle at the bottom, 0 - undefined)
-    direction = estimate_direction(image_gray, bg_height_px=bg_height_px // 2)
     image_label = f"{image_index:>03d} image" if image_index is not None else "image"
-    print_debug(f"{image_label} - direction: {direction:+}, ", end="")
+    if full_sphere:
+        # The nozzle points away from the camera, so there is no meaningful
+        # image-plane direction and no nozzle-side cut.
+        direction = 0
+        print_debug(f"{image_label} - direction: along_z, ", end="")
+    else:
+        # getting the direction (1 - nozzle on the top, -1 - nozzle at the bottom, 0 - undefined)
+        direction = estimate_direction(image_gray, bg_height_px=bg_height_px // 2)
+        print_debug(f"{image_label} - direction: {direction:+}, ", end="")
 
     def rejected(
         reason: str,
@@ -142,57 +183,119 @@ def analyze_image(image_gray: np.ndarray,
         )
 
     # if direction is undefined the measurement should be skipped
-    if direction == 0:
+    if not full_sphere and direction == 0:
         return rejected("direction is undefined")
 
-    bg_thr = fixed_bg_threshold
-    if bg_thr == 0:
-        threshold_source = method
-        if method == "mad":
-            # median + n_sigma * robust sigma, floored by the legacy
-            # percentile: quantized 8-bit backgrounds can have MAD = 0.
-            bg_thr = get_bg_noise_threshold(
-                image_gray,
-                bg_height_px=bg_height_px,
-                direction=direction,
+    if background is not None:
+        background_array = np.asarray(background, dtype=np.float32)
+        if background_array.shape != image_gray.shape:
+            raise ValueError(
+                "background and image_gray must have the same shape, got "
+                f"{background_array.shape} and {image_gray.shape}"
+            )
+        difference = (
+            image_gray.astype(np.float32, copy=False) - background_array
+        )
+        mask_source = difference
+        if fixed_bg_threshold == 0:
+            threshold_source = f"reference-{method}"
+            bg_thr = difference_threshold(
+                difference,
+                method=method,
                 n_sigma=bg_noise_sigma,
                 percentile_floor=bg_color_est_perc,
             )
         else:
-            # legacy: highest background value (allowing a few pixels higher)
-            bg_thr = get_bg_value(
-                image_gray,
-                bg_height_px=bg_height_px,
-                perc=bg_color_est_perc,
-                direction=direction,
-            )
+            threshold_source = "reference-fixed"
+            bg_thr = fixed_bg_threshold
     else:
-        threshold_source = "fixed"
+        mask_source = image_gray
+        bg_thr = fixed_bg_threshold
+        if bg_thr == 0:
+            if full_sphere:
+                # No nozzle side exists, so both the top and bottom bands may
+                # be background.  Use the lower of the two estimates so a
+                # bright object on one side cannot raise the threshold.
+                threshold_source = f"{method}-band-min"
+                estimates = []
+                for band_direction in (1, -1):
+                    if method == "mad":
+                        estimates.append(
+                            get_bg_noise_threshold(
+                                image_gray,
+                                bg_height_px=bg_height_px,
+                                direction=band_direction,
+                                n_sigma=bg_noise_sigma,
+                                percentile_floor=bg_color_est_perc,
+                            )
+                        )
+                    else:
+                        estimates.append(
+                            get_bg_value(
+                                image_gray,
+                                bg_height_px=bg_height_px,
+                                perc=bg_color_est_perc,
+                                direction=band_direction,
+                            )
+                        )
+                bg_thr = min(estimates)
+            else:
+                threshold_source = method
+                if method == "mad":
+                    # median + n_sigma * robust sigma, floored by the legacy
+                    # percentile: quantized 8-bit backgrounds can have MAD = 0.
+                    bg_thr = get_bg_noise_threshold(
+                        image_gray,
+                        bg_height_px=bg_height_px,
+                        direction=direction,
+                        n_sigma=bg_noise_sigma,
+                        percentile_floor=bg_color_est_perc,
+                    )
+                else:
+                    # legacy: highest background value (allowing a few pixels higher)
+                    bg_thr = get_bg_value(
+                        image_gray,
+                        bg_height_px=bg_height_px,
+                        perc=bg_color_est_perc,
+                        direction=direction,
+                    )
+        else:
+            threshold_source = "fixed"
     print_debug(f"BG_thr ({threshold_source}): {bg_thr:0.1f}, ", end="")
 
     # A threshold at or above the brightest pixel produces an empty mask, while
     # one below the darkest pixel marks the whole frame as foreground.  Both
     # cases are background-estimation failures, not a missing sphere, so report
     # them separately instead of failing later inside the sphere search.
-    image_min = float(np.min(image_gray))
-    image_max = float(np.max(image_gray))
+    image_min = float(np.min(mask_source))
+    image_max = float(np.max(mask_source))
     if not np.isfinite(bg_thr) or bg_thr < image_min or bg_thr >= image_max:
         return rejected("background threshold is outside the usable range")
 
     # getting foreground mask for the nozzle with a ball only (removing the other islands)
-    forground_mask = get_forground_mask(image_gray, bg_thr)
+    forground_mask = get_forground_mask(mask_source, bg_thr)
     if print_debug.debug:
         foreground_fraction = float(np.count_nonzero(forground_mask)) / forground_mask.size
-        print_debug(
-            _background_stats_line(
-                image_gray,
-                direction,
-                bg_height_px,
-                bg_color_est_perc,
-                bg_thr,
-                foreground_fraction,
+        if background is not None:
+            print_debug(
+                _difference_stats_line(
+                    difference,
+                    bg_color_est_perc,
+                    bg_thr,
+                    foreground_fraction,
+                )
             )
-        )
+        else:
+            print_debug(
+                _background_stats_line(
+                    image_gray,
+                    direction,
+                    bg_height_px,
+                    bg_color_est_perc,
+                    bg_thr,
+                    foreground_fraction,
+                )
+            )
 
     # searching the sphere on the foreground mask. Keep the binary-mask radius
     # as a method-independent reference for the radius outlier filter; sub-pixel
@@ -208,6 +311,7 @@ def analyze_image(image_gray: np.ndarray,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
+            full_sphere=full_sphere,
             image_gray=None,
         )
         if binary_fit is None:
@@ -219,6 +323,7 @@ def analyze_image(image_gray: np.ndarray,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
+            full_sphere=full_sphere,
             image_gray=image_gray,
         )
         if fit is None:
@@ -240,6 +345,7 @@ def analyze_image(image_gray: np.ndarray,
             sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
             direction=direction,
             min_bg_pixels_on_edges=min_bg_pixels_on_edges,
+            full_sphere=full_sphere,
             image_gray=None,
         )
         if fit is None:
@@ -263,6 +369,7 @@ def analyze_image(image_gray: np.ndarray,
         sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
         direction=direction,
         border_thickness=blur_est_border_thickness,
+        full_sphere=full_sphere,
     )
 
     if sigma is None and subpixel_edges:
@@ -419,8 +526,68 @@ def analyze_images(image_filenames: list[Path],
                    debug_folder: Path | None = None,
                    estimate_center_covariance: bool = True,
                    subpixel_edges: bool = False,
+                   background_mode: str = "none",
+                   background_frames: int = 1,
+                   background_percentile: float = 20.0,
+                   nozzle_direction: str = "auto",
                    ) -> list[ImageAnalysisResult]:
-    """Analyze a list of image files one by one and return each analysis result."""
+    """Analyze a list of image files one by one and return each analysis result.
+
+    With ``background_mode = "first"`` the first frame becomes the per-session
+    background reference and is returned as a rejected analysis.  With
+    ``"median"`` the first ``background_frames`` frames are combined per pixel
+    and then all frames, including those buffered frames, are analyzed.  The
+    returned list always has one entry per input file.
+    """
+    mode = str(background_mode).strip().lower()
+    if mode not in ("none", "first", "median"):
+        raise ValueError(
+            "background_mode must be 'none', 'first', or 'median', got "
+            f"{background_mode!r}"
+        )
+
+    background = None
+    reference_index: int | None = None
+    reference_shape: tuple[int, int] | None = None
+    if mode != "none" and image_filenames:
+        if mode == "first":
+            reference_gray, _ = load_image(image_filenames[0])
+            background = reference_gray
+            reference_index = 0
+            reference_shape = (
+                int(reference_gray.shape[0]),
+                int(reference_gray.shape[1]),
+            )
+            print_debug(
+                f"background reference frame: {image_filenames[0]}"
+            )
+        else:
+            n_frames = min(max(int(background_frames), 1), len(image_filenames))
+            reference_frames = [
+                load_image(image_filenames[index])[0]
+                for index in range(n_frames)
+            ]
+            reference_shape = (
+                int(reference_frames[0].shape[0]),
+                int(reference_frames[0].shape[1]),
+            )
+            background = build_background(
+                reference_frames,
+                percentile=background_percentile,
+            ).reference
+            print_debug(
+                f"background reference from {n_frames} frames "
+                f"(p{background_percentile:g})"
+            )
+
+    if (
+        background is not None
+        and debug_folder is not None
+        and (store_debug_images or print_debug.debug)
+    ):
+        target = store_background_reference(background, debug_folder)
+        print_debug(f"background reference stored in {target.parent}")
+
     analyses = []
     for i, each_image in enumerate(image_filenames):
         # file to store debug image
@@ -428,6 +595,37 @@ def analyze_images(image_filenames: list[Path],
             None if debug_folder is None else debug_folder / f"result{i:>04d}.png"
         )
         image_shape = (0, 0)
+
+        if i == reference_index:
+            # Preserve the image/CSV/cache alignment: the reference frame
+            # occupies its normal row but never produces an observation.
+            if reference_shape is not None:
+                image_shape = reference_shape
+            else:
+                try:
+                    image_gray, _ = load_image(each_image)
+                    image_shape = (
+                        int(image_gray.shape[0]),
+                        int(image_gray.shape[1]),
+                    )
+                except MemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    print_debug(
+                        f"background reference frame failed for {each_image}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+            print_debug(f"{i:>03d} image - background reference frame")
+            analyses.append(
+                ImageAnalysisResult(
+                    observation=None,
+                    direction=0,
+                    image_shape=image_shape,
+                    reason=BACKGROUND_REFERENCE_REASON,
+                    fallback_reason=BACKGROUND_REFERENCE_REASON,
+                )
+            )
+            continue
 
         try:
             # loading the image
@@ -451,6 +649,8 @@ def analyze_images(image_filenames: list[Path],
                 store_debug_images=store_debug_images,
                 estimate_center_covariance=estimate_center_covariance,
                 subpixel_edges=subpixel_edges,
+                background=background,
+                nozzle_direction=nozzle_direction,
             )
         except MemoryError:
             raise
@@ -493,6 +693,10 @@ def get_sphere_centers_and_blur_sigmas(image_filenames: list[Path],
                                        store_debug_images: bool = False,
                                        debug_folder: Path | None = None,
                                        subpixel_edges: bool = False,
+                                       background_mode: str = "none",
+                                       background_frames: int = 1,
+                                       background_percentile: float = 20.0,
+                                       nozzle_direction: str = "auto",
                                        ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
         Getting found sphere parameters and bluring sigma at the border of the sphere
@@ -527,6 +731,10 @@ def get_sphere_centers_and_blur_sigmas(image_filenames: list[Path],
         store_debug_images=store_debug_images,
         debug_folder=debug_folder,
         subpixel_edges=subpixel_edges,
+        background_mode=background_mode,
+        background_frames=background_frames,
+        background_percentile=background_percentile,
+        nozzle_direction=nozzle_direction,
     )
 
     sphere_centers_list: list[list[float]] = []

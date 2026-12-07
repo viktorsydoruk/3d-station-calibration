@@ -437,7 +437,11 @@ def test_session_fit_requires_minimum_observations(tmp_path: Path) -> None:
 
 def test_observation_requires_valid_direction() -> None:
     with pytest.raises(ValueError, match="direction"):
-        _observation(0, direction=0)
+        _observation(0, direction=2)
+
+    # 0 is the along_z sentinel: the nozzle points along the optical axis and
+    # has no image-plane direction.
+    assert _observation(0, direction=0).direction == 0
 
 
 def test_observation_accepts_zero_sigma_but_not_negative() -> None:

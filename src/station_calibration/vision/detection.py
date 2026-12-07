@@ -414,11 +414,13 @@ def _subpixel_radial_points(image_gray: np.ndarray,
     radii = np.linspace(radius + search, radius - search, n_samples)
 
     angles = np.linspace(0.0, 2.0 * np.pi, n_rays, endpoint=False)
-    sin_a = np.sin(angles)
-    if direction == 1:
-        angles = angles[sin_a >= -sphere_center_to_nozzle_part]
-    else:
-        angles = angles[sin_a <= sphere_center_to_nozzle_part]
+    # direction == 0 means the whole silhouette is visible (no nozzle side).
+    if direction != 0:
+        sin_a = np.sin(angles)
+        if direction == 1:
+            angles = angles[sin_a >= -sphere_center_to_nozzle_part]
+        else:
+            angles = angles[sin_a <= sphere_center_to_nozzle_part]
     if angles.size == 0:
         return np.empty(0), np.empty(0)
 
@@ -526,6 +528,7 @@ def find_sphere_on_mask(forground_mask: np.ndarray,
                         min_bg_pixels_on_edges: int = 5,
                         image_gray: np.ndarray | None = None,
                         edge_search_px: int | None = None,
+                        full_sphere: bool = False,
                         ) -> SphereFitResult | None:
     """
         Find the sphere at the lowest position of a one-island foreground mask.
@@ -543,9 +546,11 @@ def find_sphere_on_mask(forground_mask: np.ndarray,
     :param min_bg_pixels_on_edges: minimum number of pixels between the edge of the image and a sphere mask
     :param image_gray: optional gray-scale image; when given, radial edges are refined to the sub-pixel 50 % intensity crossing
     :param edge_search_px: optional search window for the sub-pixel crossing in pixels
+    :param full_sphere: whether the mask contains the complete sphere silhouette; if
+        true, the nozzle-side cut is skipped and all radial rays are used
     :return: fitted circle with its edge-method provenance, or None
     """
-    if direction not in [1, -1]:
+    if not full_sphere and direction not in [1, -1]:
         raise ValueError('direction must be either 1 or -1')
     if image_gray is not None:
         image_gray = np.asarray(image_gray)
@@ -562,7 +567,16 @@ def find_sphere_on_mask(forground_mask: np.ndarray,
         # count the forground pixels in rows
         y_px_count = np.count_nonzero(forground_mask, axis=1)
 
-        if direction == 1:
+        if full_sphere:
+            # The whole silhouette is visible: use every occupied row.  There
+            # is no nozzle-side cut, so the circle fit is not biased by an
+            # asymmetric row span.
+            occupied_rows = np.flatnonzero(y_px_count > 0)
+            if occupied_rows.size == 0:
+                return None
+            y_0 = int(occupied_rows[0])
+            y_e = int(occupied_rows[-1])
+        elif direction == 1:
             # the lowest possition
             y_e = np.argwhere(y_px_count > 0)[-1][0]
             # smoothing the row counts
@@ -655,6 +669,7 @@ def find_sphere_on_mask(forground_mask: np.ndarray,
                     radius_int,
                     sphere_center_to_nozzle_part=sphere_center_to_nozzle_part,
                     direction=direction,
+                    full_sphere=full_sphere,
                 )
                 search, max_search = _subpixel_search_window(
                     radius_int, sigma_guess
@@ -817,7 +832,8 @@ def get_blur_sigma(image_gray: np.ndarray,
                    radius: float,
                    sphere_center_to_nozzle_part: float = 0.7,
                    direction: int = 1,
-                   border_thickness: int = 2) -> float | None:
+                   border_thickness: int = 2,
+                   full_sphere: bool = False) -> float | None:
     """
         Getting the bluring of the border of sphere
     :param image_gray: grayscale image
@@ -827,6 +843,7 @@ def get_blur_sigma(image_gray: np.ndarray,
     :param sphere_center_to_nozzle_part:
     :param direction:
     :param border_thickness:
+    :param full_sphere: use the complete circle instead of the nozzle-side band
     :return:
     """
     if sphere_center_to_nozzle_part < 0 or sphere_center_to_nozzle_part > 1:
@@ -840,7 +857,12 @@ def get_blur_sigma(image_gray: np.ndarray,
     mask_len = int(2 * radius + 1)
     sphere_image = image_gray[y_0:y_0 + mask_len, x_0:x_0 + mask_len]
 
-    if direction == 0:
+    top_y: float
+    bot_y: float
+    if full_sphere:
+        top_y = 0.0
+        bot_y = float(mask_len)
+    elif direction == 0:
         return np.nan
     elif direction == 1:
         top_y = y_c_pos - y_0 - sphere_center_to_nozzle_part * radius

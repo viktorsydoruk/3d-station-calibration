@@ -301,6 +301,7 @@ def _nozzle_for_result(
     extrinsic_matrix: np.ndarray,
     distortion: np.ndarray,
     max_n_sigma: float | None = None,
+    nozzle_direction_vector: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float, dict[str, Any]]:
     """Call the production nozzle estimator for one fit result."""
     relative_positions = np.asarray(robot_positions) - np.asarray(pos_home)
@@ -315,13 +316,25 @@ def _nozzle_for_result(
         radii=np.asarray(radii, dtype=np.float64),
         all_directions=np.asarray(directions, dtype=np.float64),
         max_n_sigma=max_n_sigma,
+        nozzle_direction_vector=nozzle_direction_vector,
     )
 
 
-def _nozzle_axis(direction: float, result: CalibrationResult) -> np.ndarray:
+def _nozzle_axis(
+    direction: float,
+    result: CalibrationResult,
+    nozzle_direction_vector: np.ndarray | None = None,
+) -> np.ndarray:
     """Return the unit nozzle-offset direction in robot coordinates."""
     rotation = np.asarray(result.extrinsic_matrix[:3, :3], dtype=np.float64)
-    axis = float(direction) * (rotation.T @ np.array([0.0, 1.0, 0.0], dtype=np.float64))
+    if nozzle_direction_vector is None:
+        camera_axis = float(direction) * np.array(
+            [0.0, 1.0, 0.0],
+            dtype=np.float64,
+        )
+    else:
+        camera_axis = np.asarray(nozzle_direction_vector, dtype=np.float64).reshape(-1)
+    axis = rotation.T @ camera_axis
     norm = float(np.linalg.norm(axis))
     if not np.isfinite(norm) or norm <= 0.0:
         return np.array([0.0, 1.0, 0.0], dtype=np.float64)
@@ -440,6 +453,7 @@ def bootstrap_nozzle_home(
     max_n_sigma = (
         settings.subpixel_max_n_sigma if settings.subpixel_edges else None
     )
+    nozzle_direction_vector = settings.nozzle_direction_vector
     original_nozzle, sphere_diameter, debug_info = _nozzle_for_result(
         robot_positions=robot_positions,
         center_points_adjusted=center_points_adjusted,
@@ -451,6 +465,7 @@ def bootstrap_nozzle_home(
         extrinsic_matrix=result.extrinsic_matrix,
         distortion=result.distortion,
         max_n_sigma=max_n_sigma,
+        nozzle_direction_vector=nozzle_direction_vector,
     )
 
     (
@@ -526,6 +541,7 @@ def bootstrap_nozzle_home(
                 extrinsic_matrix=extrinsic_matrix,
                 distortion=distortion,
                 max_n_sigma=max_n_sigma,
+                nozzle_direction_vector=nozzle_direction_vector,
             )
         except Exception as error:
             failure_messages.append(f"{type(error).__name__}: {error}")
@@ -540,7 +556,11 @@ def bootstrap_nozzle_home(
         )
 
     sample_array = np.asarray(samples, dtype=np.float64)
-    axis = _nozzle_axis(float(directions[0]), result)
+    axis = _nozzle_axis(
+        float(directions[0]),
+        result,
+        nozzle_direction_vector=nozzle_direction_vector,
+    )
     (
         mean,
         bias,

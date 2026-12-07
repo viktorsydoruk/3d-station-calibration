@@ -130,7 +130,8 @@ def _valid_mask(
     valid_shapes = np.array(
         [_shape_from_row(row) is not None for row in image_sizes], dtype=bool
     )
-    valid_directions = np.isin(directions, (-1, 1))
+    # 0 marks an ``along_z`` observation with no image-plane direction.
+    valid_directions = np.isin(directions, (-1, 0, 1))
     return finite & valid_shapes & valid_directions
 
 
@@ -343,9 +344,10 @@ class FolderCalibrationSource:
 
         rejections = []
         for index in np.flatnonzero(~valid_mask):
+            stored_reason = str(fallback_reasons[index]).strip()
             rejections.append(
                 _make_rejection(
-                    reason="stored point is invalid",
+                    reason=stored_reason or "stored point is invalid",
                     direction=int(directions[index]),
                     image_shape=_shape_from_row(image_sizes[index]),
                     source=str(point_file),
@@ -366,6 +368,13 @@ class FolderCalibrationSource:
         analyses: Sequence[ImageAnalysisResult],
     ) -> None:
         """Write a four-panel sphere-analysis figure when debug output is on."""
+        if (
+            self.settings.nozzle_direction != "auto"
+            or self.settings.background_mode != "none"
+        ):
+            # The diagnostic figure reconstructs the band threshold, which is
+            # not the mask used by the along_z / background-subtraction path.
+            return
         valid: list[tuple[int, ImageAnalysisResult, SphereObservation]] = []
         for index, analysis in enumerate(analyses):
             observation = analysis.observation
@@ -459,6 +468,10 @@ class FolderCalibrationSource:
             min_bg_pixels_on_edges=self.settings.min_bg_pixels_on_edges,
             blur_est_border_thickness=self.settings.blur_est_border_thickness,
             subpixel_edges=self.settings.subpixel_edges,
+            background_mode=self.settings.background_mode,
+            background_frames=self.settings.background_frames,
+            background_percentile=self.settings.background_percentile,
+            nozzle_direction=self.settings.nozzle_direction,
             print_debug=self.print_debug,
             debug_folder=self.settings.debug_folder,
             store_debug_images=self.settings.store_debug_images,

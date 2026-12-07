@@ -17,12 +17,17 @@ from .session import CalibrationSession
 from .settings import Settings
 from .stop import StopReason
 from .vision import (
+    BACKGROUND_REFERENCE_REASON,
+    BackgroundModel,
     ImageAnalysisResult,
     SphereObservation,
     analyze_image,
     analyze_image_bytes,
+    build_background,
+    decode_image,
     split_image,
 )
+from .vision.debug import store_background_reference
 
 
 class CalibrationService:
@@ -57,10 +62,15 @@ class CalibrationService:
         )
         self._image_index = 0
         self._frames: list[tuple[np.ndarray, ImageAnalysisResult]] = []
+        self._background_model: BackgroundModel | None = None
+        self._pending_background: list[
+            tuple[np.ndarray, np.ndarray, str | None]
+        ] = []
 
     @property
     def frames(self) -> tuple[tuple[np.ndarray, ImageAnalysisResult], ...]:
         """Per-frame analyses in arrival order, including rejected frames."""
+        self._flush_background()
         return tuple(
             (robot_position.copy(), analysis)
             for robot_position, analysis in self._frames
@@ -68,6 +78,7 @@ class CalibrationService:
 
     def point_cache_data(self) -> PointCacheData:
         """Return the point-cache columns for every frame received so far."""
+        self._flush_background()
         return build_point_cache(self._frames)
 
     def add_observation(self,
@@ -140,14 +151,28 @@ class CalibrationService:
             The robot position must already be expressed in the same coordinate
             system as the observations produced by the folder workflow.
         """
-        image_index = self._image_index
-        self._image_index += 1
+        if self.settings.background_mode == "none":
+            image_index = self._image_index
+            self._image_index += 1
+            return self._analyze_and_add(
+                lambda: analyze_image_bytes(
+                    image_bytes,
+                    **self._analysis_kwargs(image_index),
+                ),
+                robot_position,
+                source=source,
+                fit=fit,
+            )
 
-        return self._analyze_and_add(
-            lambda: analyze_image_bytes(
-                image_bytes,
-                **self._analysis_kwargs(image_index),
-            ),
+        try:
+            image_gray, image_color = decode_image(image_bytes)
+        except Exception as exc:  # noqa: BLE001 - bad frames must not abort the RPC
+            return self._add_failure(
+                exc, robot_position, source=source, fit=fit
+            )
+        return self._add_gray_frame(
+            image_gray,
+            image_color,
             robot_position,
             source=source,
             fit=fit,
@@ -167,19 +192,196 @@ class CalibrationService:
             The robot position must already be expressed in the same coordinate
             system as the observations produced by the folder workflow.
         """
+        if self.settings.background_mode == "none":
+            image_index = self._image_index
+            self._image_index += 1
+
+            def analyze() -> ImageAnalysisResult:
+                image_gray, image_color = split_image(image)
+                return analyze_image(
+                    image_gray,
+                    image_color,
+                    **self._analysis_kwargs(image_index),
+                )
+
+            return self._analyze_and_add(
+                analyze,
+                robot_position,
+                source=source,
+                fit=fit,
+            )
+
+        try:
+            image_gray, image_color = split_image(image)
+        except Exception as exc:  # noqa: BLE001 - bad frames must not abort the RPC
+            return self._add_failure(
+                exc, robot_position, source=source, fit=fit
+            )
+        return self._add_gray_frame(
+            image_gray,
+            image_color,
+            robot_position,
+            source=source,
+            fit=fit,
+        )
+
+    def _add_gray_frame(self,
+                        image_gray: np.ndarray,
+                        image_color: np.ndarray | None,
+                        robot_position: np.ndarray,
+                        *,
+                        source: str | None,
+                        fit: bool | None) -> CalibrationResult | None:
+        """Route one decoded frame through the configured background mode."""
+        mode = self.settings.background_mode
+
+        if mode == "first":
+            if self._background_model is None:
+                self._background_model = BackgroundModel.from_first(image_gray)
+                self._store_background_debug(self._background_model)
+                return self._add_background_reference(
+                    image_gray.shape,
+                    robot_position,
+                    source=source,
+                    fit=fit,
+                )
+            return self._analyze_with_background(
+                image_gray,
+                image_color,
+                robot_position,
+                self._background_model,
+                source=source,
+                fit=fit,
+            )
+
+        # mode == "median": buffer until the configured number of frames is
+        # available, then build the per-pixel reference and analyze every
+        # buffered frame in arrival order.
+        self._pending_background.append(
+            (
+                np.array(image_gray, copy=True),
+                np.array(robot_position, dtype=np.float64).reshape(3).copy(),
+                source,
+            )
+        )
+        if len(self._pending_background) < self.settings.background_frames:
+            return None
+        return self._flush_background(fit=fit)
+
+    def _flush_background(
+        self,
+        *,
+        fit: bool | None = None,
+    ) -> CalibrationResult | None:
+        """Build the median background from buffered frames and analyze them."""
+        if not self._pending_background:
+            return None
+        if self.settings.background_mode != "median":
+            # ``first`` mode never buffers; keep the invariant explicit.
+            return None
+
+        pending = self._pending_background
+        self._pending_background = []
+        model = build_background(
+            [frame for frame, _, _ in pending],
+            percentile=self.settings.background_percentile,
+        )
+        self._background_model = model
+        self._store_background_debug(model)
+
+        result = None
+        for image_gray, robot_position, source in pending:
+            result = self._analyze_with_background(
+                image_gray,
+                None,
+                robot_position,
+                model,
+                source=source,
+                fit=fit,
+            )
+        return result
+
+    def _store_background_debug(self, model: BackgroundModel) -> None:
+        """Write the estimated background when debug output is enabled."""
+        if not (
+            self.settings.store_debug_images or self.print_debug.debug
+        ):
+            return
+        try:
+            target = store_background_reference(
+                model.reference,
+                self.settings.debug_folder,
+            )
+        except Exception as error:  # noqa: BLE001 - debug output is optional
+            self.print_debug(f"background reference debug image failed: {error}")
+            return
+        self.print_debug(f"background reference stored in {target.parent}")
+
+    def _analyze_with_background(self,
+                                 image_gray: np.ndarray,
+                                 image_color: np.ndarray | None,
+                                 robot_position: np.ndarray,
+                                 model: BackgroundModel,
+                                 *,
+                                 source: str | None,
+                                 fit: bool | None) -> CalibrationResult | None:
+        """Analyze one frame with a background reference model."""
         image_index = self._image_index
         self._image_index += 1
-
-        def analyze() -> ImageAnalysisResult:
-            image_gray, image_color = split_image(image)
-            return analyze_image(
+        return self._analyze_and_add(
+            lambda: analyze_image(
                 image_gray,
                 image_color,
                 **self._analysis_kwargs(image_index),
-            )
+                background=model.reference,
+            ),
+            robot_position,
+            source=source,
+            fit=fit,
+        )
 
-        return self._analyze_and_add(
-            analyze,
+    def _add_background_reference(self,
+                                  image_shape: tuple[int, int],
+                                  robot_position: np.ndarray,
+                                  *,
+                                  source: str | None,
+                                  fit: bool | None) -> CalibrationResult | None:
+        """Record the dedicated reference frame as a rejected analysis."""
+        image_index = self._image_index
+        self._image_index += 1
+        self.print_debug(
+            f"{image_index:>03d} image - background reference frame"
+            + (f": {source}" if source else "")
+        )
+        return self.add_analysis(
+            ImageAnalysisResult(
+                observation=None,
+                direction=0,
+                image_shape=(int(image_shape[0]), int(image_shape[1])),
+                reason=BACKGROUND_REFERENCE_REASON,
+                fallback_reason=BACKGROUND_REFERENCE_REASON,
+            ),
+            robot_position,
+            source=source,
+            fit=fit,
+        )
+
+    def _add_failure(self,
+                     error: Exception,
+                     robot_position: np.ndarray,
+                     *,
+                     source: str | None,
+                     fit: bool | None) -> CalibrationResult | None:
+        """Record an image decode/split failure as a rejection."""
+        reason = f"image analysis failed: {type(error).__name__}: {error}"
+        self.print_debug(reason)
+        return self.add_analysis(
+            ImageAnalysisResult(
+                observation=None,
+                direction=0,
+                image_shape=(0, 0),
+                reason=reason,
+            ),
             robot_position,
             source=source,
             fit=fit,
@@ -228,6 +430,7 @@ class CalibrationService:
             "min_bg_pixels_on_edges": self.settings.min_bg_pixels_on_edges,
             "blur_est_border_thickness": self.settings.blur_est_border_thickness,
             "subpixel_edges": self.settings.subpixel_edges,
+            "nozzle_direction": self.settings.nozzle_direction,
             "print_debug": self.print_debug,
             "image_index": image_index,
             "debug_imagefile": self.settings.debug_folder / f"ice_{image_index:04d}.png",
@@ -284,8 +487,13 @@ class CalibrationService:
 
     def finish(self) -> CalibrationResult:
         """Return the guaranteed final fit, including all new observations."""
+        self._flush_background()
         return self.session.finish()
 
     def finish_if_ready(self) -> CalibrationResult | None:
         """Finish only when the session has reached its stop condition."""
+        if self._pending_background:
+            # A partial median buffer is not a usable reference.  Wait for the
+            # next frames to complete it; ``finish()`` handles an explicit stop.
+            return None
         return self.session.finish_if_ready()

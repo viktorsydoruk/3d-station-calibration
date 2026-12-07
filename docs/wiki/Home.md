@@ -27,6 +27,7 @@ and an optional ZeroC Ice server/client.
 | Folder command | `3dsc <folder>` |
 | Ice commands | `3dsc-ice-server --config <config.toml>`, `3dsc-ice-client` |
 | License | Apache-2.0 (ZeroC Ice optional, see `THIRD_PARTY_NOTICES.md`) |
+| Citation | Zenodo concept DOI `10.5281/zenodo.24398668`, see `CITATION.cff` |
 
 ## Quick start
 

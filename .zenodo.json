@@ -1,0 +1,32 @@
+{
+  "upload_type": "software",
+  "access_right": "open",
+  "title": "3D Station Calibration (3DSC): sphere-based in-situ camera-robot calibration of multi-view imaging stations",
+  "description": "<p>3D Station Calibration (3DSC) is an open-source Python tool for in-situ camera-robot calibration of multi-view imaging stations. A robot moves a white sphere through the working volume; the tool segments the sphere silhouettes in each view, refines them to sub-pixel accuracy, fits a perspective camera model with a covariance-weighted robust estimator, and derives the camera intrinsics, distortion, pose relative to the robot, and the nozzle-tip home positions used for sample placement.</p><p>The package provides a folder-processing command and an incremental ZeroC Ice service over a shared engine, plus a saturation-based readiness check for guided acquisition. It is demonstrated on ten calibration folders from two phenoSeeder 3D stations: 3,684 frames were acquired and 3,373 entered the fits. The sub-pixel path removed the residual defocus-dependent radius correction, and a nominally 1 mm ceramic sphere was recovered as 0.9962 mm.</p><p>The analysis supports configurable per-session background references for textured or cluttered backgrounds, either the first frame or a percentile median over the first frames, and an <code>along_z</code> nozzle direction for 2D stations whose nozzle points away from the camera, where the full sphere silhouette is fitted and the nozzle home is offset along the optical axis. Debug runs store the estimated background next to the diagnostic plots.</p><p>The 2D path was validated on a real station session with the holder covered: 500 frames at 3008 x 3008 px, 497 accepted, an apparent sphere diameter of 155.39 &plusmn; 2.33 px, and a fit RMSE of 1.59 px, with the nozzle home offset (0.00, +0.03, +1.17) mm along the robot Z axis.</p><p>Requirements: Python 3.13 or newer on Windows or Linux. Install from the tagged source with &quot;uv sync&quot;; an optional &quot;ice&quot; extra enables the ZeroC Ice service. Documentation: https://github.com/viktorsydoruk/3d-station-calibration/blob/main/docs/wiki/Home.md</p><p>Each Zenodo record archives the source code of the corresponding Git tag; the built wheel is attached to the GitHub release. The real station frames are deposited in J&uuml;lich DATA: https://doi.org/10.26165/JUELICH-DATA/WY2JGS</p><p>Copyright 2026 Forschungszentrum J&uuml;lich GmbH. Licensed under the Apache License, Version 2.0. Developed by Viktor Sydoruk and Andreas Fischbach, Institute of Bio- and Geosciences - Plant Sciences (IBG-2), Forschungszentrum J&uuml;lich.</p>",
+  "creators": [
+    {
+      "name": "Sydoruk, Viktor",
+      "affiliation": "Forschungszentrum Jülich GmbH, Institute of Bio- and Geosciences - Plant Sciences (IBG-2)"
+    },
+    {
+      "name": "Fischbach, Andreas",
+      "affiliation": "Forschungszentrum Jülich GmbH, Institute of Bio- and Geosciences - Plant Sciences (IBG-2)"
+    }
+  ],
+  "keywords": [
+    "calibration",
+    "camera-calibration",
+    "computer-vision",
+    "phenoseeder",
+    "robot",
+    "zeroc-ice"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/viktorsydoruk/3d-station-calibration",
+      "relation": "isSupplementTo",
+      "scheme": "url",
+      "resource_type": "software"
+    }
+  ]
+}

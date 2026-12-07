@@ -10,6 +10,8 @@ calendar versioning in the form `YYYY.MM.DD.N`.
 
 - `CITATION.cff` and a README citation section, both keyed to the Zenodo
   concept DOI `10.5281/zenodo.24398668`, which resolves to the latest release.
+- `.zenodo.json` with the stable Zenodo metadata (title, creators, description,
+  keywords, related identifiers) used by the GitHub archiving integration.
 
 ## [2026.12.07.0] - 2026-12-07
 

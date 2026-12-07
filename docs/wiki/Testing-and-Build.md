@@ -224,9 +224,13 @@ pipeline is green before tagging. Update `version` and `date-released` in
 `CITATION.cff` and commit that change first: the release helper refuses a dirty
 working tree, so the citation metadata must be part of the release commit. The
 concept DOI `10.5281/zenodo.24398668` never changes; the version DOI of each
-release is assigned by Zenodo after the GitHub release is published. Then use
-the release helper from a clean checkout. It fetches tags, refuses a dirty
-working tree or an unpushed commit, and creates an annotated tag:
+release is assigned by Zenodo after the GitHub release is published. Zenodo
+metadata for future records comes from `.zenodo.json` (title, creators,
+description, keywords, related identifiers); the integration prefers it over
+`CITATION.cff`, and it deliberately holds only information that is stable across
+releases, while version and publication date come from the tag and the release.
+Then use the release helper from a clean checkout. It fetches tags, refuses a
+dirty working tree or an unpushed commit, and creates an annotated tag:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\release.py --dry-run

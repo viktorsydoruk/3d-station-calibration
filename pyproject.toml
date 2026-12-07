@@ -151,6 +151,7 @@ include = [
     "docs",
     "README.md",
     "CHANGELOG.md",
+    "CITATION.cff",
     "LICENSE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",

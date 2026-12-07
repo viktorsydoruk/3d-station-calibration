@@ -161,7 +161,9 @@ deploy
 docs
 README.md
 CHANGELOG.md
+CITATION.cff
 LICENSE
+NOTICE
 THIRD_PARTY_NOTICES.md
 pyproject.toml
 ```
@@ -218,9 +220,13 @@ python -c "import station_calibration; print(station_calibration.__version__)"
 ### Create a release
 
 Run the [local quality gate](#local-quality-gate) and confirm the GitLab
-pipeline is green before tagging. Use the release helper from a clean checkout.
-It fetches tags, refuses a dirty working tree or an unpushed commit, and creates
-an annotated tag:
+pipeline is green before tagging. Update `version` and `date-released` in
+`CITATION.cff` and commit that change first: the release helper refuses a dirty
+working tree, so the citation metadata must be part of the release commit. The
+concept DOI `10.5281/zenodo.24398668` never changes; the version DOI of each
+release is assigned by Zenodo after the GitHub release is published. Then use
+the release helper from a clean checkout. It fetches tags, refuses a dirty
+working tree or an unpushed commit, and creates an annotated tag:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\release.py --dry-run

@@ -250,6 +250,31 @@ Debian/Ubuntu (including Raspberry Pi OS), install `python3-zeroc-ice` from the
 official ZeroC APT repository and create the venv with
 `--system-site-packages`; do not use the `[ice]` extra there.
 
+## Citation
+
+If you use 3DSC in a publication, cite the concept DOI, which always resolves to
+the latest release:
+
+```bibtex
+@software{sydoruk2026_3dsc,
+  author    = {Sydoruk, Viktor and Fischbach, Andreas},
+  title     = {3D Station Calibration (3DSC): sphere-based in-situ
+               camera-robot calibration of multi-view imaging stations},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24398668},
+  url       = {https://doi.org/10.5281/zenodo.24398668}
+}
+```
+
+The concept DOI `10.5281/zenodo.24398668` covers all versions. To cite the exact
+release you used, take the version DOI from its Zenodo record or from the GitHub
+release page; for `v2026.12.07.0` it is `10.5281/zenodo.24942378`.
+
+Machine-readable metadata is in [`CITATION.cff`](CITATION.cff), which GitHub
+shows under **Cite this repository**. The station frames used for validation are
+archived separately at <https://doi.org/10.26165/JUELICH-DATA/WY2JGS>.
+
 ## License
 
 This project is licensed under the Apache License 2.0. See `LICENSE`.

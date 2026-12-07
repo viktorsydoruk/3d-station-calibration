@@ -25,7 +25,7 @@ from .background import (
     build_background,
     difference_threshold,
 )
-from .debug import _store_debug_image, debug_images_storing
+from .debug import _store_debug_image, debug_images_storing, store_background_reference
 from .detection import (
     _background_prefix,
     estimate_direction,
@@ -579,6 +579,14 @@ def analyze_images(image_filenames: list[Path],
                 f"background reference from {n_frames} frames "
                 f"(p{background_percentile:g})"
             )
+
+    if (
+        background is not None
+        and debug_folder is not None
+        and (store_debug_images or print_debug.debug)
+    ):
+        target = store_background_reference(background, debug_folder)
+        print_debug(f"background reference stored in {target.parent}")
 
     analyses = []
     for i, each_image in enumerate(image_filenames):

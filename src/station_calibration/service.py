@@ -27,6 +27,7 @@ from .vision import (
     decode_image,
     split_image,
 )
+from .vision.debug import store_background_reference
 
 
 class CalibrationService:
@@ -237,6 +238,7 @@ class CalibrationService:
         if mode == "first":
             if self._background_model is None:
                 self._background_model = BackgroundModel.from_first(image_gray)
+                self._store_background_debug(self._background_model)
                 return self._add_background_reference(
                     image_gray.shape,
                     robot_position,
@@ -285,6 +287,7 @@ class CalibrationService:
             percentile=self.settings.background_percentile,
         )
         self._background_model = model
+        self._store_background_debug(model)
 
         result = None
         for image_gray, robot_position, source in pending:
@@ -297,6 +300,22 @@ class CalibrationService:
                 fit=fit,
             )
         return result
+
+    def _store_background_debug(self, model: BackgroundModel) -> None:
+        """Write the estimated background when debug output is enabled."""
+        if not (
+            self.settings.store_debug_images or self.print_debug.debug
+        ):
+            return
+        try:
+            target = store_background_reference(
+                model.reference,
+                self.settings.debug_folder,
+            )
+        except Exception as error:  # noqa: BLE001 - debug output is optional
+            self.print_debug(f"background reference debug image failed: {error}")
+            return
+        self.print_debug(f"background reference stored in {target.parent}")
 
     def _analyze_with_background(self,
                                  image_gray: np.ndarray,

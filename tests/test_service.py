@@ -386,6 +386,45 @@ def test_service_median_background_buffers_then_reanalyzes(
     assert len(service.point_cache_data()) == 3
 
 
+def test_service_stores_background_reference_when_debug_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        service_module,
+        "split_image",
+        lambda image: (image, None),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "analyze_image",
+        _fake_background_analyze(calls),
+    )
+
+    settings = Settings(
+        tmp_path,
+        debug=True,
+        load_stored_data=False,
+        background_mode="median",
+        background_frames=2,
+        background_percentile=20.0,
+        nozzle_direction="along_z",
+    )
+    service = CalibrationService(settings, fit_every_n=None)
+    for index in range(2):
+        service.add_image_array(
+            np.full((8, 8), 10 + index, dtype=np.uint8),
+            np.array([float(index), 0.0, 0.0]),
+        )
+
+    stored = np.load(settings.debug_folder / "background_reference.npy")
+    assert stored.shape == (8, 8)
+    assert (settings.debug_folder / "background_reference.png").is_file()
+    # Frames 10 and 11 interpolate to 10.2 at the 20th percentile.
+    np.testing.assert_allclose(stored, 10.2, atol=0.01)
+
+
 def test_service_flushes_a_partial_median_background(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

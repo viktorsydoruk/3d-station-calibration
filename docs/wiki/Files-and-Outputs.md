@@ -14,6 +14,8 @@
 └─ debug/
    ├─ result0000.png
    ├─ result0001.png
+   ├─ background_reference.png            # estimated background, contrast stretched
+   ├─ background_reference.npy            # exact float32 background values
    ├─ ...
    └─ reporting plots
 ```

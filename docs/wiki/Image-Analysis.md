@@ -68,7 +68,9 @@ If a `background` reference is supplied (see `background_mode` in
 [Configuration](Configuration#background-reference)), the mask is built from
 `image - background` and the threshold is estimated on that difference image
 instead of the quietest band. `fixed_bg_threshold` then applies to the
-difference image.
+difference image. When debug output is enabled, the estimated reference is
+written to the debug folder as `background_reference.npy` (exact values) and
+`background_reference.png` (1st–99th percentile stretched for viewing).
 
 Otherwise, if `fixed_bg_threshold != 0`, that value is used directly. If it is
 zero, the threshold is estimated from the quietest background prefix:

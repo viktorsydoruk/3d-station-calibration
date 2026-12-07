@@ -1460,3 +1460,41 @@ def test_analyze_images_median_reanalyzes_the_buffered_frames(
     for analysis, (cx, cy) in zip(analyses, centers):
         assert analysis.observation.x == pytest.approx(cx, abs=2.0)
         assert analysis.observation.y == pytest.approx(cy, abs=2.0)
+
+
+def test_analyze_images_stores_background_reference(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    centers = [(60, 70), (150, 100), (240, 150), (100, 180)]
+    frames = _batch_frames(list(centers))
+    monkeypatch.setattr(
+        image_module,
+        "load_image",
+        lambda path: frames[Path(path).name],
+    )
+    paths = [Path(name) for name in frames]
+
+    image_module.analyze_images(
+        paths,
+        background_mode="median",
+        background_frames=4,
+        background_percentile=20.0,
+        nozzle_direction="along_z",
+        fixed_bg_threshold=20,
+        bg_height_px=60,
+        store_debug_images=True,
+        debug_folder=tmp_path,
+        print_debug=DebugInfo(False),
+    )
+
+    png_path = tmp_path / "background_reference.png"
+    npy_path = tmp_path / "background_reference.npy"
+    assert png_path.is_file()
+    assert npy_path.is_file()
+
+    stored = np.load(npy_path)
+    assert stored.shape == (240, 320)
+    assert stored.dtype == np.float32
+    # The moving disks must not survive in the estimated background.
+    assert float(stored.mean()) == pytest.approx(30.0, abs=2.0)

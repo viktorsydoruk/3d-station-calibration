@@ -20,9 +20,11 @@ Status legend: `idea` / `needs decision` / `ready` / `in progress` / `done`.
 | T5 | [#5](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/5) | Alternative way to find the sphere | vision | Medium | M-L | idea, needs benchmark |
 | T6 | [#6](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/6) | Support other nozzle directions | vision, robot, storage | Medium* | L | in progress: `auto` + `along_z` shipped |
 | T7 | [#7](https://gitlab.fz-juelich.de/ibg-2/phenoseeder/3d-station-calibration/-/work_items/7) | First frame is only background | pipeline | Low-Medium | S | done |
+| T8 | new | Deliver an optimal robot-coordinate sampling box to the client | ice, geometry | Medium | M | needs decision |
 
-GitLab is the canonical tracker; work items `#1`-`#7` correspond to `T1`-`T7`. The
-GitHub repository is only a publication mirror.
+GitLab is the canonical tracker; work items `#1`-`#7` correspond to `T1`-`T7`.
+T8 still has to be opened as a work item. The GitHub repository is only a
+publication mirror.
 
 \* Medium only if stations with a non-vertical nozzle approach exist; otherwise
 it is a documentation and guard-rail task.
@@ -37,6 +39,8 @@ it is a documentation and guard-rail task.
 4. **T2 and T3** only as a measured experiment. Do not change the default
    geometry without an A/B run.
 5. **T6** after the hardware question is answered.
+6. **T8** after the next release, once the first fit is stable enough to define a
+   useful sampling region.
 
 ---
 
@@ -385,5 +389,73 @@ be a reference for background subtraction, or simply ignored?
 frame(s) as an explicit per-pixel reference. The reference frame is stored as a
 rejected row with `background reference frame`, keeps its CSV row, and does not
 contribute to the fit. Automatic "no foreground" detection remains optional.
-Real 2D-station validation requires the nozzle head/holder to be covered with a
-dark material so the sphere is the only bright island.
+
+**Validation (2026-12-07):** session `procedures/6/20261207_1356` with the holder
+covered, 500 frames and 497 valid. With `background_mode = "median"`,
+`background_frames = 15`, `background_percentile = 20.0`,
+`fixed_bg_threshold = 30`, and `nozzle_direction = "along_z"`, the mask contains
+only the ~78 px sphere: apparent diameter 155.39 +/- 2.33 px, every accepted
+direction is `0`, and the fit RMSE is 1.59 px. The three rejected frames
+(0034, 0038, 0170) are truncated TIFF transfers, not detection failures. T7 is
+validated on real 2D data.
+
+---
+
+## T8. Deliver an optimal sampling box in robot coordinates
+
+**Question:** the client currently chooses the robot coordinates for the next
+images itself. Once a fit exists, can the server return an axis-aligned box in
+robot coordinates from which the client should sample future calibration
+positions at random?
+
+**Assessment:** this is a small Ice API addition with a real payoff. After the
+first fit the camera model is known, so the server can state where the sphere
+must be placed to stay fully in the field of view with a usable apparent radius
+and good image coverage. Random sampling inside that box replaces trial-and-error
+placement and avoids wasting frames on positions that are out of frame, clipped
+at the border, or so oblique that the circle fit degrades. The main open point is
+whether the box is a full 3-D box or a 2-D region at the calibrated working
+distance.
+
+**Proposed work**
+
+- Extend `ice/CalibrationPhenoseederIcing.ice` with a dedicated method, e.g.
+  `void getOptimalSamplingBox(out Point minCorner, out Point maxCorner);` or a
+  `SamplingBox` struct (centre plus half extents) so the semantics are explicit;
+  regenerate the Python stubs and adapt the C# client.
+- Derive the region from the fitted intrinsic/extrinsic and the current sphere
+  working distance:
+  - project the image rectangle shrunk by a configurable pixel margin and by the
+    sphere radius onto the calibrated plane;
+  - back-project the four corners to robot coordinates and take the
+    axis-aligned bounding box;
+  - intersect with the observed working volume (the robot positions used for the
+    fit, expanded by the calibrated sphere radius and an optional margin);
+  - clamp the apparent sphere radius to the detector range so edge points stay
+    usable across the whole box.
+- Keep the box conservative: a point sampled uniformly inside it must keep the
+  whole sphere inside the frame with the configured margin at the calibrated
+  working distance.
+- Expose the margin/scale in the procedure configuration (for example
+  `sampling_box_margin_px` and `sampling_box_scale`) and document the coordinate
+  convention: robot frame, axis-aligned, inclusive bounds, and whether `Z` is
+  fixed or sampled.
+- Return a documented error (or `NotInitialized`) before a usable fit exists,
+  rather than an empty or degenerate box.
+- Add an Ice adapter test: the box is finite and ordered after `finish`,
+  contains the observed positions and the fitted nozzle home, and sampled corner
+  points project inside the image with the configured margin for both a 3D and an
+  `along_z` station.
+
+**Acceptance criteria**
+
+- After a successful `finish`, the client can retrieve a finite, ordered,
+  non-empty box.
+- Every corner and a random sample inside the box projects into the image with
+  the configured margin under the fitted model.
+- The box is non-empty on the current 3D data and on the 2D `along_z` data.
+- The result is deterministic and covered by an adapter test.
+
+**Open question:** should the box be a full 3-D box with an explicit `Z` range,
+or a 2-D region at the calibrated plane? That decides whether the client samples
+`Z` as well as `X`/`Y`.
